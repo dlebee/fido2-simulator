@@ -1,3 +1,4 @@
 /examples/libfido2/demo
 *.sock
 *.state.json
+/examples/libfido2/token

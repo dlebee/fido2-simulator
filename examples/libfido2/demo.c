@@ -11,49 +11,9 @@
 // gives another secret).
 #include <fido.h>
 #include <fido/credman.h>
-#include <poll.h>
 #include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/socket.h>
-#include <sys/un.h>
-#include <unistd.h>
 
-struct conn { int fd; };
-
-static void *sim_open(const char *path) {
-	const char *p = strncmp(path, "sim:", 4) == 0 ? path + 4 : path;
-	struct sockaddr_un a = { .sun_family = AF_UNIX };
-	if (strlen(p) >= sizeof a.sun_path) return NULL;
-	strcpy(a.sun_path, p);
-	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-	if (fd < 0) return NULL;
-	if (connect(fd, (struct sockaddr *)&a, sizeof a) < 0) { close(fd); return NULL; }
-	struct conn *c = malloc(sizeof *c);
-	c->fd = fd;
-	return c;
-}
-static void sim_close(void *h) { struct conn *c = h; close(c->fd); free(c); }
-
-// libfido2 hands over reports with a leading report id byte (0); the socket
-// carries the 64 bytes after it.
-static int sim_write(void *h, const unsigned char *buf, size_t len) {
-	struct conn *c = h;
-	if (len != 65) return -1;
-	return write(c->fd, buf + 1, 64) == 64 ? (int)len : -1;
-}
-static int sim_read(void *h, unsigned char *buf, size_t len, int ms) {
-	struct conn *c = h;
-	struct pollfd p = { .fd = c->fd, .events = POLLIN };
-	if (poll(&p, 1, ms) <= 0) return 0; // timeout
-	size_t got = 0;
-	while (got < len) {
-		ssize_t n = read(c->fd, buf + got, len - got);
-		if (n <= 0) return -1;
-		got += n;
-	}
-	return (int)got;
-}
+#include "sim_io.h"
 
 #define CHECK(what, r) do { int _r = (r); if (_r != FIDO_OK) { fprintf(stderr, "%s: %s (%d)\n", what, fido_strerr(_r), _r); return 1; } } while (0)
 
@@ -80,8 +40,7 @@ int main(int argc, char **argv) {
 	const char *pin = argc > 2 ? argv[2] : NULL;
 	fido_init(0);
 	fido_dev_t *dev = fido_dev_new();
-	fido_dev_io_t io = { sim_open, sim_close, sim_read, sim_write };
-	CHECK("set io", fido_dev_set_io_functions(dev, &io));
+	CHECK("set io", fido_dev_set_io_functions(dev, &sim_io));
 	CHECK("open", fido_dev_open(dev, argv[1]));
 	printf("opened: clientPin=%d\n", fido_dev_has_pin(dev));
 

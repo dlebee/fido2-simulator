@@ -43,10 +43,16 @@ Use it from libfido2 with a custom transport (`fido_dev_set_io_functions`);
 make -C examples/libfido2     # needs libfido2 (pkg-config)
 examples/libfido2/demo /tmp/key.sock          # register + hmac-secret
 examples/libfido2/demo /tmp/key.sock 1234     # with a PIN (start the key with -pin 1234)
+examples/libfido2/token /tmp/key.sock 1234    # PIN once, then a held PIN/UV auth token
 ```
 
-`scripts/e2e.sh` runs it against the simulator for no PIN, a right PIN, a
-wrong PIN, and an untouched key.
+`token` shows libfido2's own held tokens (1.17 or later): `fido_dev_get_puat`
+asks for a token with the makeCredential and getAssertion permissions and keeps
+it on the device handle, calls with no PIN then use it (hmac-secret included),
+and `fido_dev_puat_ptr` / `fido_dev_set_puat` carry it to a new handle.
+
+`scripts/e2e.sh` runs them against the simulator for no PIN, a right PIN, a
+held token, a wrong PIN, and an untouched key.
 
 ## Several keys and the control app
 
@@ -92,7 +98,6 @@ setting on its card; after it ends, or after an unplug or a reset, the key answe
 ## TODO
 
 - A Linux backend: a virtual USB HID device through `/dev/uhid`, and a keyring store.
-- Hold a PIN/UV auth token in a client (needs a libfido2 patch or its own CTAP client); the simulator side is done: `getPinUvAuthTokenUsingPinWithPermissions`, a per-key lifetime, invalidation on unplug.
 - Excluding already-registered credentials in `makeCredential` (CTAP excludeList)
   so clients can use the standard flow.
 
