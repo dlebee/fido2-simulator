@@ -3,6 +3,7 @@ package bench
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"net"
 	"os"
@@ -46,7 +47,9 @@ func TestNewBenchHasTwoKeysFirstPluggedIn(t *testing.T) {
 
 func TestPlugAndUnplugLikeUSB(t *testing.T) {
 	b := open(t)
-	dial := func(id string) (net.Conn, error) { return net.DialTimeout("unix", filepath.Join(b.Dir(), id+".sock"), time.Second) }
+	dial := func(id string) (net.Conn, error) {
+		return net.DialTimeout("unix", filepath.Join(b.Dir(), id+".sock"), time.Second)
+	}
 	c, err := dial("a")
 	if err != nil {
 		t.Fatal(err)
@@ -212,5 +215,66 @@ func TestControlPageIsLoopbackOnly(t *testing.T) {
 	defer stop()
 	if !strings.HasPrefix(url, "http://127.0.0.1:") || strings.Count(url, "/") < 4 {
 		t.Fatalf("url %s", url)
+	}
+}
+
+func TestControlSocketCarriesCommands(t *testing.T) {
+	b := open(t)
+	stop, err := b.ServeControl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	c, err := net.Dial("unix", filepath.Join(b.Dir(), ControlSocket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	fi, _ := os.Stat(filepath.Join(b.Dir(), ControlSocket))
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("control socket mode %v", fi.Mode())
+	}
+	ask := func(line string) map[string]any {
+		c.Write([]byte(line + "\n"))
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var out map[string]any
+		dec := cbor.NewDecoder(nil)
+		_ = dec
+		buf := make([]byte, 0, 8192)
+		one := make([]byte, 1)
+		for {
+			if _, err := c.Read(one); err != nil {
+				t.Fatal(err)
+			}
+			if one[0] == '\n' {
+				break
+			}
+			buf = append(buf, one[0])
+		}
+		if err := json.Unmarshal(buf, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if r := ask(`{"action":"state"}`); r["ok"] != true || len(r["keys"].([]any)) != 2 {
+		t.Fatalf("state %v", r)
+	}
+	if r := ask(`{"action":"plug","id":"b","on":true}`); r["ok"] != true {
+		t.Fatalf("plug %v", r)
+	}
+	if len(b.Sockets()) != 2 {
+		t.Fatal("the command did not plug the key")
+	}
+	if r := ask(`{"action":"pin","id":"b","pin":"1"}`); r["ok"] != false {
+		t.Fatalf("a bad PIN was accepted: %v", r)
+	}
+	if r := ask(`{"action":"nope"}`); r["ok"] != false {
+		t.Fatalf("unknown action: %v", r)
+	}
+	// The control socket is not a key: keys are only *.sock.
+	for _, s := range b.Sockets() {
+		if filepath.Base(s) == ControlSocket {
+			t.Fatal("the control socket is listed as a key")
+		}
 	}
 }

@@ -28,7 +28,7 @@ func main() {
 	pin := flag.String("pin", "", "set this PIN at start")
 	noHMAC := flag.Bool("no-hmac-secret", false, "leave the hmac-secret extension out, like a key without it")
 	dir := flag.String("dir", "", "run several keys: a folder whose <key>.sock files are the plugged-in keys, with a control page (-ui); each key has its own PIN and state")
-	ui := flag.String("ui", "127.0.0.1:0", "with -dir: where the control page listens (loopback only)")
+	ui := flag.String("ui", "", "with -dir: also serve the control page in a browser at this loopback address (e.g. 127.0.0.1:0); off by default")
 	open := flag.Bool("open", false, "with -dir: open the control page in the default browser (macOS)")
 	reset := flag.Bool("reset", false, "factory reset the key at start (new root secret, no PIN)")
 	flag.Parse()
@@ -116,15 +116,25 @@ func runBench(dir, ui string, open bool, p authenticator.Presence) {
 		fatal("%v", err)
 	}
 	defer b.Close()
-	url, stop, err := b.ServeUI(ui)
+	stopCtl, err := b.ServeControl()
 	if err != nil {
 		fatal("%v", err)
 	}
-	defer stop()
+	defer stopCtl()
 	fmt.Fprintf(os.Stderr, "fido2-simulator: keys in %s (a plugged-in key is a <key>.sock file there)\n", dir)
-	fmt.Fprintf(os.Stderr, "fido2-simulator: control page %s\n", url)
+	fmt.Fprintf(os.Stderr, "fido2-simulator: control socket %s\n", filepath.Join(dir, bench.ControlSocket))
+	url := ""
+	if ui != "" {
+		u, stop, err := b.ServeUI(ui)
+		if err != nil {
+			fatal("%v", err)
+		}
+		defer stop()
+		url = u
+		fmt.Fprintf(os.Stderr, "fido2-simulator: control page %s\n", url)
+	}
 	fmt.Fprintln(os.Stderr, "fido2-simulator: SOFTWARE keys for testing; not secure authenticators")
-	if open {
+	if open && url != "" {
 		_ = exec.Command("open", url).Start()
 	}
 	c := make(chan os.Signal, 1)

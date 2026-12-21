@@ -48,24 +48,29 @@ examples/libfido2/demo /tmp/key.sock 1234     # with a PIN (start the key with -
 `scripts/e2e.sh` runs it against the simulator for no PIN, a right PIN, a
 wrong PIN, and an untouched key.
 
-## Several keys and a control page
+## Several keys and a control app
 
 ```sh
-go run ./cmd/fido2-simulator -dir /tmp/keys -presence touchid -open
+go run ./cmd/fido2-simulator -dir /tmp/keys -presence touchid
+apps/macos/FIDO2Simulator/build.sh   # needs Xcode's command line tools
+open "apps/macos/FIDO2Simulator/build/FIDO2 Simulator.app" --args /tmp/keys
 ```
 
-`-dir` runs a bench of simulated keys (two to start, **Key A** plugged in with
+`-dir` runs a bench of simulated keys (two to start: **Key A** plugged in with
 PIN 1234 and **Key B** unplugged with PIN 5678). Each plugged-in key is a
 `<key>.sock` file in the folder; unplugging removes it and drops its
 connections, so a client sees the key leave, as with USB. A client that lists
-`*.sock` in the folder sees every plugged-in key (`examples/libfido2` takes one
-path; list the folder for several).
+`*.sock` in the folder sees every plugged-in key. Keys keep their credentials
+in the folder between runs.
 
-The control page (`-ui`, loopback only, behind a random path; `-open` opens it
-on macOS) shows each key as a card: plugged in or not, whether it is idle, in
-use or waiting for you to confirm (with what was asked), its PIN (reveal and
-change), tries left, a short log, auto-confirm, reset and remove, and **Add
-key**. Keys keep their credentials in the folder between runs.
+The macOS app (SwiftUI, `apps/macos/FIDO2Simulator`) talks to the simulator
+over `<folder>/control.ctl` ([docs/CONTROL.md](docs/CONTROL.md)): one card per
+key with its name (click to rename), a plugged-in switch, auto-confirm, its PIN
+(reveal, change), tries left, recent requests, reset and remove, and **Add
+key**. The key being used lights up live, and shows when it waits for you to
+confirm. `-ui 127.0.0.1:0 -open` also serves the same view as a web page,
+loopback only (off by default). A front end for another platform needs only the
+control protocol.
 
 ## Using it from your project
 

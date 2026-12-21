@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -55,12 +56,7 @@ func (b *Bench) ServeUI(addr string) (url string, stop func(), err error) {
 			http.Error(w, "POST only", http.StatusMethodNotAllowed)
 			return
 		}
-		var q struct {
-			ID   string `json:"id"`
-			On   bool   `json:"on"`
-			Name string `json:"name"`
-			PIN  string `json:"pin"`
-		}
+		var q Command
 		raw, _ := io.ReadAll(http.MaxBytesReader(w, r.Body, 4096))
 		if len(raw) > 0 {
 			if err := json.Unmarshal(raw, &q); err != nil {
@@ -68,23 +64,9 @@ func (b *Bench) ServeUI(addr string) (url string, stop func(), err error) {
 				return
 			}
 		}
-		var err error
-		switch strings.TrimPrefix(r.URL.Path, prefix+"api/") {
-		case "plug":
-			err = b.Plug(q.ID, q.On)
-		case "auto":
-			err = b.SetAuto(q.ID, q.On)
-		case "rename":
-			err = b.Rename(q.ID, q.Name)
-		case "pin":
-			err = b.SetPIN(q.ID, q.PIN)
-		case "reset":
-			err = b.Reset(q.ID)
-		case "remove":
-			err = b.RemoveKey(q.ID)
-		case "add":
-			_, err = b.AddKey()
-		default:
+		q.Action = strings.TrimPrefix(r.URL.Path, prefix+"api/")
+		err := b.Apply(q)
+		if errors.Is(err, errUnknownAction) {
 			http.NotFound(w, r)
 			return
 		}
