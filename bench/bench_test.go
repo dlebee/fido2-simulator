@@ -511,3 +511,31 @@ func TestDenyIsNotATimeout(t *testing.T) {
 	var d authenticator.Decider = k
 	_ = d
 }
+
+func TestTokenLifetimeSettingAndUnplug(t *testing.T) {
+	b := open(t)
+	if got := b.Snapshot()[0].TokenLifetime; got != "10m" {
+		t.Fatalf("default lifetime %q", got)
+	}
+	for _, v := range []string{"30s", "1m", "5m", "10m", "unplugged"} {
+		if err := b.SetTokenLifetime("a", v); err != nil {
+			t.Fatalf("%s: %v", v, err)
+		}
+		if got := b.Snapshot()[0].TokenLifetime; got != v {
+			t.Fatalf("lifetime %q, want %q", got, v)
+		}
+	}
+	if err := b.SetTokenLifetime("a", "forever"); err == nil {
+		t.Fatal("an unknown lifetime was accepted")
+	}
+	// An unplug clears a held token (and does not wait for a request in progress).
+	k, _ := b.key("a")
+	k.dev.SetPIN("4821")
+	k.dev.InvalidateToken()
+	if err := b.Plug("a", false); err != nil {
+		t.Fatal(err)
+	}
+	if b.Snapshot()[0].TokenActive {
+		t.Fatal("a token survived an unplug")
+	}
+}

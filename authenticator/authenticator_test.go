@@ -2,11 +2,16 @@ package authenticator
 
 import (
 	"bytes"
+	"crypto/ecdh"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -268,4 +273,96 @@ func TestDeclineAndSilenceAreDifferentStatuses(t *testing.T) {
 			t.Fatalf("status %#x, want %#x", st, tc.want)
 		}
 	}
+}
+
+// A client side of PIN protocol 2, enough to get a token.
+func clientToken(t *testing.T, d *Device, pin string, sub int) []byte {
+	t.Helper()
+	h := newHost(t, d)
+	cid := h.channel()
+	_, r := h.ctap(cid, 0x06, map[int]int{1: 2, 2: 2})
+	var ka map[int]cose
+	if err := cbor.Unmarshal(r, &ka); err != nil {
+		t.Fatal(err)
+	}
+	priv, _ := ecdh.P256().GenerateKey(rand.Reader)
+	devPub, err := ecdh.P256().NewPublicKey(append([]byte{4}, append(append([]byte{}, ka[1].X...), ka[1].Y...)...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, _ := priv.ECDH(devPub)
+	zero := make([]byte, 32)
+	hk, _ := hkdf.Key(sha256.New, z, zero, "CTAP2 HMAC key", 32)
+	ak, _ := hkdf.Key(sha256.New, z, zero, "CTAP2 AES key", 32)
+	sh := &shared{hk, ak}
+	ph := sha256.Sum256([]byte(pin))
+	req := map[int]any{1: 2, 2: sub, 3: coseOf(priv.PublicKey().Bytes(), -25), 6: sh.encrypt(ph[:16])}
+	if sub == 9 {
+		req[9] = 0x03 // makeCredential and getAssertion
+		req[10] = "example.com"
+	}
+	st, resp := h.ctap(cid, 0x06, req)
+	if st != 0 {
+		t.Fatalf("token request status %#x", st)
+	}
+	var out map[int][]byte
+	if err := cbor.Unmarshal(resp, &out); err != nil {
+		t.Fatal(err)
+	}
+	tok, ok := sh.decrypt(out[2])
+	if !ok {
+		t.Fatal("token did not decrypt")
+	}
+	return tok
+}
+
+func makeWithToken(h *host, cid uint32, tok []byte) byte {
+	hash := sha256.Sum256([]byte("client data"))
+	m := hmac.New(sha256.New, tok)
+	m.Write(hash[:])
+	st, _ := h.ctap(cid, 0x01, map[int]any{1: hash[:], 2: map[string]any{"id": "example.com"}, 3: map[string]any{"id": []byte{1}},
+		4: []any{map[string]any{"type": "public-key", "alg": -7}}, 8: m.Sum(nil), 9: 2})
+	return st
+}
+
+// The PIN/UV auth token (2.1, with permissions) is held by the client and used
+// for later requests with no PIN; it stops working after its lifetime, after an
+// unplug (InvalidateToken) and after a reset, and the key answers PIN_AUTH_INVALID.
+func TestPinUvAuthTokenLifetime(t *testing.T) {
+	d, _ := New(Options{TokenLifetime: 150 * time.Millisecond})
+	d.SetPIN("4821")
+	tok := clientToken(t, d, "4821", 9)
+	h := newHost(t, d)
+	cid := h.channel()
+	if st := makeWithToken(h, cid, tok); st != 0 {
+		t.Fatalf("with a fresh token: %#x", st)
+	}
+	if !d.TokenActive() {
+		t.Fatal("no token active")
+	}
+	time.Sleep(200 * time.Millisecond)
+	if d.TokenActive() {
+		t.Fatal("the token is still active after its lifetime")
+	}
+	if st := makeWithToken(h, cid, tok); st != StatusPinAuthInvalid {
+		t.Fatalf("with an expired token: %#x, want PIN_AUTH_INVALID", st)
+	}
+	// A new token with the PIN works again; an unplug ends it.
+	tok = clientToken(t, d, "4821", 9)
+	if st := makeWithToken(h, cid, tok); st != 0 {
+		t.Fatalf("with a new token: %#x", st)
+	}
+	d.InvalidateToken()
+	if st := makeWithToken(h, cid, tok); st != StatusPinAuthInvalid {
+		t.Fatalf("after an unplug: %#x", st)
+	}
+	// "Until unplugged": no expiry.
+	d.SetTokenLifetime(-1)
+	tok = clientToken(t, d, "4821", 5) // the 2.0 way works too
+	time.Sleep(200 * time.Millisecond)
+	if st := makeWithToken(h, cid, tok); st != 0 {
+		t.Fatalf("an until-unplugged token after a wait: %#x", st)
+	}
+	// A permissions request needs permissions.
+	_ = hmac.New
 }

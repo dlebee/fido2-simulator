@@ -75,10 +75,17 @@ over `<folder>/control.ctl`, an owner-only Unix socket
 ([docs/CONTROL.md](docs/CONTROL.md)), so a front end for another platform needs
 only that protocol.
 
+PIN/UV auth tokens: the simulator speaks CTAP 2.1's
+`getPinUvAuthTokenUsingPinWithPermissions` (and the 2.0 `getPinToken`). A key's
+**token lifetime** (30 s, 1 min, 5 min, 10 min by default, or until unplugged) is a
+setting on its card; after it ends, or after an unplug or a reset, the key answers
+`PIN_AUTH_INVALID` to a request that uses the old token, as a real key does.
+
 ## TODO
 
 - A cross-platform native control window (Wails or similar) in place of the macOS-only app.
 - A Linux backend: a virtual USB HID device through `/dev/uhid`, and a keyring store.
+- Hold a PIN/UV auth token in a client (needs a libfido2 patch or its own CTAP client); the simulator side is done: `getPinUvAuthTokenUsingPinWithPermissions`, a per-key lifetime, invalidation on unplug.
 - Excluding already-registered credentials in `makeCredential` (CTAP excludeList)
   so clients can use the standard flow.
 

@@ -21,6 +21,7 @@ import (
 	"math/big"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -51,6 +52,11 @@ type Options struct {
 	Presence Presence // default: Always
 	// NoHMAC leaves hmac-secret out of getInfo, like a key without the extension.
 	NoHMAC bool
+	// TokenLifetime is how long a PIN/UV auth token stays valid after the PIN
+	// is given: 0 means the default (10 minutes), negative means until the key
+	// is unplugged (InvalidateToken) or reset. A token that is too old makes
+	// the next request answer PIN_AUTH_INVALID.
+	TokenLifetime time.Duration
 	// OnEvent, when set, is told what the key is doing (see Event). It is
 	// called while the key handles a command: it must return quickly and must
 	// not call back into the Device.
@@ -80,10 +86,16 @@ func (d *Device) HasPIN() bool { d.mu.Lock(); defer d.mu.Unlock(); return d.st.P
 type Device struct {
 	opts Options
 
-	mu       sync.Mutex // serialises CTAP commands and state
-	st       State
-	kaKey    *ecdh.PrivateKey // key agreement key (PIN protocol)
-	pinToken []byte
+	mu        sync.Mutex // serialises CTAP commands and state
+	st        State
+	kaKey     *ecdh.PrivateKey // key agreement key (PIN protocol)
+	pinToken  []byte
+	tokenLife time.Duration
+	// tokenOn and tokenExp mirror the token's validity so a control surface can
+	// read and clear it without waiting for a command in progress (unplugging
+	// must not block on a request that waits for the person).
+	tokenOn  atomic.Bool
+	tokenExp atomic.Int64 // unix nanoseconds; 0 = until invalidated
 
 	nextCID atomic.Uint32
 
@@ -114,7 +126,10 @@ func New(o Options) (*Device, error) {
 			return nil, err
 		}
 	}
-	d := &Device{opts: o, st: st}
+	d := &Device{opts: o, st: st, tokenLife: o.TokenLifetime}
+	if d.tokenLife == 0 {
+		d.tokenLife = 10 * time.Minute
+	}
 	d.retries.Store(int32(st.Retries))
 	d.kaKey, _ = ecdh.P256().GenerateKey(rand.Reader)
 	d.nextCID.Store(0xC0DE0000)
@@ -137,6 +152,29 @@ func (d *Device) SetPIN(pin string) error {
 	return d.opts.Store.Save(d.st)
 }
 
+// SetTokenLifetime changes how long a token stays valid (see Options).
+func (d *Device) SetTokenLifetime(l time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if l == 0 {
+		l = 10 * time.Minute
+	}
+	d.tokenLife = l
+}
+
+// InvalidateToken forgets the current PIN/UV auth token, as unplugging does.
+func (d *Device) InvalidateToken() { d.tokenOn.Store(false) }
+
+// TokenActive reports whether a token is held and still valid, without
+// waiting for a command in progress.
+func (d *Device) TokenActive() bool {
+	if !d.tokenOn.Load() {
+		return false
+	}
+	exp := d.tokenExp.Load()
+	return exp == 0 || time.Now().UnixNano() < exp
+}
+
 // Retries is how many PIN tries are left.
 func (d *Device) Retries() int { return int(d.retries.Load()) }
 
@@ -150,6 +188,7 @@ func (d *Device) Reset() error {
 	d.retries.Store(8)
 	d.st.AAGUID = aaguid
 	d.pinToken = nil
+	d.tokenOn.Store(false)
 	return d.opts.Store.Save(d.st)
 }
 
@@ -173,10 +212,10 @@ func (d *Device) ctap(cmd byte, body []byte) (byte, []byte) {
 	switch cmd {
 	case 0x04: // getInfo
 		return 0, enc(map[int]any{
-			1: []string{"FIDO_2_0"},
+			1: []string{"FIDO_2_0", "FIDO_2_1"},
 			2: d.extensions(),
 			3: d.st.AAGUID[:],
-			4: map[string]bool{"rk": false, "up": true, "plat": false, "clientPin": d.st.PINHash != nil},
+			4: map[string]bool{"rk": false, "up": true, "plat": false, "clientPin": d.st.PINHash != nil, "pinUvAuthToken": true},
 			5: 1200,
 			6: []int{2},
 		})
@@ -305,6 +344,8 @@ func (d *Device) clientPin(body []byte) (byte, []byte) {
 		Auth   []byte `cbor:"4,keyasint"`
 		NewPin []byte `cbor:"5,keyasint"`
 		PinEnc []byte `cbor:"6,keyasint"`
+		Perms  int    `cbor:"9,keyasint"`
+		RPID   string `cbor:"10,keyasint"`
 	}
 	if cbor.Unmarshal(body, &req) != nil {
 		return StatusInvalidParam, nil
@@ -337,7 +378,10 @@ func (d *Device) clientPin(body []byte) (byte, []byte) {
 		d.save()
 		d.emit("pin-set", "")
 		return 0, nil
-	case 5: // getPinToken
+	case 5, 9: // getPinToken (2.0), getPinUvAuthTokenUsingPinWithPermissions (2.1)
+		if req.Sub == 9 && req.Perms == 0 {
+			return StatusMissingParam, nil
+		}
 		if d.st.PINHash == nil {
 			return StatusPinNotSet, nil
 		}
@@ -366,6 +410,12 @@ func (d *Device) clientPin(body []byte) (byte, []byte) {
 		d.emit("pin-ok", "")
 		d.pinToken = make([]byte, 32)
 		rand.Read(d.pinToken)
+		d.tokenOn.Store(true)
+		if d.tokenLife > 0 {
+			d.tokenExp.Store(time.Now().Add(d.tokenLife).UnixNano())
+		} else {
+			d.tokenExp.Store(0)
+		}
 		return 0, enc(map[int][]byte{2: s.encrypt(d.pinToken)})
 	}
 	return StatusInvalidParam, nil
@@ -378,9 +428,14 @@ func (d *Device) uvOK(param, clientDataHash []byte) (uv bool, status byte) {
 	if param == nil {
 		return false, StatusPinRequired
 	}
+	// A token that expired or was invalidated (unplugged, reset) no longer
+	// verifies: the client must get a new one with the PIN.
+	if !d.TokenActive() || d.pinToken == nil {
+		return false, StatusPinAuthInvalid
+	}
 	m := hmac.New(sha256.New, d.pinToken)
 	m.Write(clientDataHash)
-	if d.pinToken == nil || !hmac.Equal(m.Sum(nil), param) {
+	if !hmac.Equal(m.Sum(nil), param) {
 		return false, StatusPinAuthInvalid
 	}
 	return true, 0

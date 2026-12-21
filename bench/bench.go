@@ -42,17 +42,18 @@ type Key struct {
 	pin  string
 	name string
 
-	mu       sync.Mutex
-	plugged  bool
-	auto     bool
-	mode     string // "touchid" or "screen": how a request that is not automatic is confirmed
-	state    string
-	what     string
-	log      []LogLine
-	ask      chan bool // an in-window confirm in progress: the answer comes here
-	ln       net.Listener
-	conns    map[net.Conn]bool
-	acceptWG sync.WaitGroup
+	mu        sync.Mutex
+	plugged   bool
+	auto      bool
+	tokenLife string // "30s", "1m", "5m", "10m" or "unplugged"
+	mode      string // "touchid" or "screen": how a request that is not automatic is confirmed
+	state     string
+	what      string
+	log       []LogLine
+	ask       chan bool // an in-window confirm in progress: the answer comes here
+	ln        net.Listener
+	conns     map[net.Conn]bool
+	acceptWG  sync.WaitGroup
 }
 
 // Bench is the set of keys.
@@ -75,6 +76,7 @@ type savedKey struct {
 	Auto    bool   `json:"auto"`
 	Plugged bool   `json:"plugged"`
 	Mode    string `json:"mode"`
+	Token   string `json:"tokenLifetime"`
 }
 
 // Open opens (or creates) a bench in dir. presence answers for keys that are
@@ -110,7 +112,7 @@ func (b *Bench) save() error {
 	var sv saved
 	for _, k := range b.keys {
 		k.mu.Lock()
-		sv.Keys = append(sv.Keys, savedKey{ID: k.id, Name: k.name, PIN: k.pin, Auto: k.auto, Plugged: k.plugged, Mode: k.mode})
+		sv.Keys = append(sv.Keys, savedKey{ID: k.id, Name: k.name, PIN: k.pin, Auto: k.auto, Plugged: k.plugged, Mode: k.mode, Token: k.tokenLife})
 		k.mu.Unlock()
 	}
 	b.mu.Unlock()
@@ -119,11 +121,12 @@ func (b *Bench) save() error {
 }
 
 func (b *Bench) add(sk savedKey) (*Key, error) {
-	k := &Key{b: b, id: sk.ID, name: sk.Name, pin: sk.PIN, auto: sk.Auto, mode: b.modeOrDefault(sk.Mode), state: Unplugged, conns: map[net.Conn]bool{}}
+	k := &Key{b: b, id: sk.ID, name: sk.Name, pin: sk.PIN, auto: sk.Auto, mode: b.modeOrDefault(sk.Mode), tokenLife: tokenOrDefault(sk.Token), state: Unplugged, conns: map[net.Conn]bool{}}
 	dev, err := authenticator.New(authenticator.Options{
-		Store:    authenticator.FileStore{Path: filepath.Join(b.dir, "key-"+sk.ID+".json")},
-		Presence: k,
-		OnEvent:  k.onEvent,
+		Store:         authenticator.FileStore{Path: filepath.Join(b.dir, "key-"+sk.ID+".json")},
+		TokenLifetime: tokenDuration(k.tokenLife),
+		Presence:      k,
+		OnEvent:       k.onEvent,
 	})
 	if err != nil {
 		return nil, err
@@ -148,6 +151,21 @@ func (b *Bench) add(sk savedKey) (*Key, error) {
 	}
 	return k, nil
 }
+
+// Token lifetimes a key can be set to.
+var tokenLifetimes = map[string]time.Duration{
+	"30s": 30 * time.Second, "1m": time.Minute, "5m": 5 * time.Minute, "10m": 10 * time.Minute,
+	"unplugged": -1, // until the key is unplugged
+}
+
+func tokenOrDefault(v string) string {
+	if _, ok := tokenLifetimes[v]; ok {
+		return v
+	}
+	return "10m"
+}
+
+func tokenDuration(v string) time.Duration { return tokenLifetimes[tokenOrDefault(v)] }
 
 func (k *Key) sock() string { return filepath.Join(k.b.dir, k.id+".sock") }
 
@@ -269,6 +287,23 @@ func (b *Bench) SetMode(id, mode string) error {
 	return b.save()
 }
 
+// SetTokenLifetime chooses how long a PIN/UV auth token stays valid for a key:
+// "30s", "1m", "5m", "10m" or "unplugged".
+func (b *Bench) SetTokenLifetime(id, v string) error {
+	k, err := b.key(id)
+	if err != nil {
+		return err
+	}
+	if _, ok := tokenLifetimes[v]; !ok {
+		return errors.New("bench: a token lifetime is 30s, 1m, 5m, 10m or unplugged")
+	}
+	k.mu.Lock()
+	k.tokenLife = v
+	k.mu.Unlock()
+	k.dev.SetTokenLifetime(tokenLifetimes[v])
+	return b.save()
+}
+
 // Approve answers a confirmation the window is showing (on: confirm).
 func (b *Bench) Approve(id string, on bool) error {
 	k, err := b.key(id)
@@ -345,6 +380,7 @@ func (k *Key) unplug() {
 	k.plugged, k.state, k.what, k.ln = false, Unplugged, "", nil
 	k.addLog("Unplugged")
 	k.mu.Unlock()
+	k.dev.InvalidateToken() // a PIN/UV auth token does not survive unplugging
 	ln.Close()
 	_ = os.Remove(k.sock())
 	for _, c := range conns {
@@ -507,12 +543,16 @@ type KeyInfo struct {
 	// Asking is true while the window is expected to answer (Confirm / Deny).
 	Asking bool `json:"asking"`
 	// Mode is "touchid" or "screen"; TouchID says whether Touch ID exists here.
-	Mode    string    `json:"mode"`
-	TouchID bool      `json:"touchid"`
-	PIN     string    `json:"pin"`
-	Retries int       `json:"retries"`
-	Socket  string    `json:"socket"`
-	Log     []LogLine `json:"log"`
+	Mode    string `json:"mode"`
+	TouchID bool   `json:"touchid"`
+	// TokenLifetime is how long a PIN/UV auth token stays valid; TokenActive says
+	// whether one is held now.
+	TokenLifetime string    `json:"tokenLifetime"`
+	TokenActive   bool      `json:"tokenActive"`
+	PIN           string    `json:"pin"`
+	Retries       int       `json:"retries"`
+	Socket        string    `json:"socket"`
+	Log           []LogLine `json:"log"`
 }
 
 // Snapshot is the current state of every key, in order.
@@ -524,7 +564,7 @@ func (b *Bench) Snapshot() []KeyInfo {
 	for _, k := range keys {
 		retries := k.dev.Retries()
 		k.mu.Lock()
-		info := KeyInfo{ID: k.id, Name: k.name, State: k.state, What: k.what, Plugged: k.plugged, Auto: k.auto, Asking: k.ask != nil, Mode: k.mode, TouchID: k.b.presence != nil, PIN: k.pin, Retries: retries, Socket: k.sock(), Log: append([]LogLine{}, k.log...)}
+		info := KeyInfo{ID: k.id, Name: k.name, State: k.state, What: k.what, Plugged: k.plugged, Auto: k.auto, Asking: k.ask != nil, Mode: k.mode, TouchID: k.b.presence != nil, TokenLifetime: k.tokenLife, TokenActive: k.dev.TokenActive(), PIN: k.pin, Retries: retries, Socket: k.sock(), Log: append([]LogLine{}, k.log...)}
 		k.mu.Unlock()
 		out = append(out, info)
 	}

@@ -70,5 +70,6 @@ final class Bench: ObservableObject {
     func remove(_ k: KeyState) { run(["action": "remove", "id": k.id]) }
     func mode(_ k: KeyState, _ m: String) { run(["action": "mode", "id": k.id, "mode": m]) }
     func approve(_ k: KeyState, _ on: Bool) { run(["action": "approve", "id": k.id, "on": on]) }
+    func tokenLifetime(_ k: KeyState, _ v: String) { run(["action": "token", "id": k.id, "tokenLifetime": v]) }
     func addKey() { run(["action": "add"]) }
 }

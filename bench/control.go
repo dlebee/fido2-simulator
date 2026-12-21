@@ -17,6 +17,7 @@ type Command struct {
 	On     bool   `json:"on"`
 	Name   string `json:"name"`
 	Mode   string `json:"mode"`
+	Token  string `json:"tokenLifetime"`
 	PIN    string `json:"pin"`
 }
 
@@ -40,6 +41,8 @@ func (b *Bench) Apply(c Command) error {
 	case "add":
 		_, err := b.AddKey()
 		return err
+	case "token":
+		return b.SetTokenLifetime(c.ID, c.Token)
 	case "mode":
 		return b.SetMode(c.ID, c.Mode)
 	case "approve":

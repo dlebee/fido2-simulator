@@ -106,6 +106,13 @@ struct KeyRow: View {
                     Text("Auto").tag("auto")
                 }.pickerStyle(.segmented).labelsHidden().controlSize(.small)
             }
+            HStack(spacing: 8) {
+                Text("Token").font(.system(size: 11.5)).foregroundStyle(Theme.muted).frame(width: 52, alignment: .leading)
+                Picker("", selection: Binding(get: { key.tokenLifetime }, set: { bench.tokenLifetime(key, $0) })) {
+                    Text("30 s").tag("30s"); Text("1 min").tag("1m"); Text("5 min").tag("5m"); Text("10 min").tag("10m"); Text("Until unplugged").tag("unplugged")
+                }.labelsHidden().controlSize(.small).frame(maxWidth: 150)
+                Circle().fill(key.tokenActive ? Theme.ok : Theme.line).frame(width: 7, height: 7).help(key.tokenActive ? "A PIN token is active" : "No PIN token")
+            }
             HStack(spacing: 10) {
                 Text("PIN").font(.system(size: 11.5)).foregroundStyle(Theme.muted).frame(width: 52, alignment: .leading)
                 Text(reveal ? key.pin : "••••").font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.ink)

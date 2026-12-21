@@ -20,6 +20,8 @@ struct KeyState: Decodable, Identifiable {
     let asking: Bool
     let mode: String      // touchid or screen
     let touchid: Bool     // Touch ID is available to this simulator
+    let tokenLifetime: String // 30s, 1m, 5m, 10m or unplugged
+    let tokenActive: Bool
     let pin: String
     let retries: Int
     let log: [LogLine]
