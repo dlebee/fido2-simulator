@@ -13,14 +13,14 @@ Request:
 
 Actions: `state` (nothing changes), `plug` (`id`, `on`), `auto` (`id`, `on`:
 confirm automatically), `rename` (`id`, `name`), `pin` (`id`, `pin`: 4 to 63
-characters), `reset` (`id`: wipe the credentials), `remove` (`id`), `add`.
+characters), `mode` (`id`, `mode`: `touchid` or `screen`, how a key that is not automatic confirms), `approve` (`id`, `on`: answer a request waiting on screen), `reset` (`id`: wipe the credentials), `remove` (`id`), `add`.
 
 Answer:
 
 ```json
 {"ok": true, "dir": "/tmp/keys", "keys": [
   {"id": "a", "name": "Key A", "state": "idle", "what": "", "plugged": true,
-   "auto": false, "pin": "1234", "retries": 8, "socket": "/tmp/keys/a.sock",
+   "auto": false, "mode": "touchid", "touchid": true, "asking": false, "pin": "1234", "retries": 8, "socket": "/tmp/keys/a.sock",
    "log": [{"time": "2026-12-21T14:07:32Z", "text": "Plugged in"}]}]}
 ```
 

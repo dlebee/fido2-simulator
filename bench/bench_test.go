@@ -314,3 +314,57 @@ func TestWindowConfirm(t *testing.T) {
 		t.Fatal("approved with nothing waiting")
 	}
 }
+
+// Each key chooses how it confirms: on screen (Approve and Deny on its card) or
+// with Touch ID when a provider exists. Without one, Touch ID is refused and
+// every key defaults to on screen.
+func TestConfirmationModes(t *testing.T) {
+	dir, err := os.MkdirTemp("", "bm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	b, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	for _, k := range b.Snapshot() {
+		if k.Mode != ModeScreen || k.TouchID {
+			t.Fatalf("without Touch ID: %+v", k)
+		}
+	}
+	if err := b.SetMode("a", ModeTouchID); err == nil {
+		t.Fatal("Touch ID was accepted with no provider")
+	}
+	b.Close()
+	asked := 0
+	p := authenticator.PresenceFunc(func(authenticator.Operation) bool { asked++; return true })
+	dir2, _ := os.MkdirTemp("", "bm")
+	defer os.RemoveAll(dir2)
+	b2, err := Open(dir2, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b2.Close()
+	if got := b2.Snapshot()[0].Mode; got != ModeTouchID {
+		t.Fatalf("default with Touch ID: %q", got)
+	}
+	k, _ := b2.key("a")
+	if !k.confirm(authenticator.Operation{Kind: "getAssertion", RP: "x"}) || asked != 1 {
+		t.Fatal("Touch ID mode did not use the provider")
+	}
+	if err := b2.SetMode("a", ModeScreen); err != nil {
+		t.Fatal(err)
+	}
+	res := make(chan bool, 1)
+	go func() { res <- k.confirm(authenticator.Operation{Kind: "getAssertion", RP: "x"}) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for !b2.Snapshot()[0].Asking && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	b2.Approve("a", true)
+	if !<-res || asked != 1 {
+		t.Fatalf("on-screen mode used the provider (asked %d)", asked)
+	}
+}

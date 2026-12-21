@@ -66,8 +66,11 @@ in the folder between runs.
 `-app` opens the control window: one card per key with its name (click to
 rename), a plugged-in switch, auto-confirm, its PIN (reveal, change), tries
 left, recent requests, reset and remove, and **Add key**. The key being used
-lights up live and shows when it waits for you to confirm; with
-`-presence window` the card has Confirm and Deny buttons. The window is the
+lights up live and shows when it waits for you to confirm. Each key chooses
+how it confirms: **Touch ID** (macOS only) or **On screen**, where the pending
+request shows Approve and Deny on that key's card with what is being asked.
+The default is Touch ID on a Mac and on screen elsewhere (`-presence screen`
+starts every key on screen). The window is the
 control page in an app-style window (Chrome, Edge, Brave or Chromium in
 `--app` mode, so no tabs or address bar; the system browser if none is
 installed), served on a loopback port. Go code only, so it runs the same on

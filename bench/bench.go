@@ -45,6 +45,7 @@ type Key struct {
 	mu       sync.Mutex
 	plugged  bool
 	auto     bool
+	mode     string // "touchid" or "screen": how a request that is not automatic is confirmed
 	state    string
 	what     string
 	log      []LogLine
@@ -73,6 +74,7 @@ type savedKey struct {
 	PIN     string `json:"pin"`
 	Auto    bool   `json:"auto"`
 	Plugged bool   `json:"plugged"`
+	Mode    string `json:"mode"`
 }
 
 // Open opens (or creates) a bench in dir. presence answers for keys that are
@@ -108,7 +110,7 @@ func (b *Bench) save() error {
 	var sv saved
 	for _, k := range b.keys {
 		k.mu.Lock()
-		sv.Keys = append(sv.Keys, savedKey{ID: k.id, Name: k.name, PIN: k.pin, Auto: k.auto, Plugged: k.plugged})
+		sv.Keys = append(sv.Keys, savedKey{ID: k.id, Name: k.name, PIN: k.pin, Auto: k.auto, Plugged: k.plugged, Mode: k.mode})
 		k.mu.Unlock()
 	}
 	b.mu.Unlock()
@@ -117,7 +119,7 @@ func (b *Bench) save() error {
 }
 
 func (b *Bench) add(sk savedKey) (*Key, error) {
-	k := &Key{b: b, id: sk.ID, name: sk.Name, pin: sk.PIN, auto: sk.Auto, state: Unplugged, conns: map[net.Conn]bool{}}
+	k := &Key{b: b, id: sk.ID, name: sk.Name, pin: sk.PIN, auto: sk.Auto, mode: b.modeOrDefault(sk.Mode), state: Unplugged, conns: map[net.Conn]bool{}}
 	dev, err := authenticator.New(authenticator.Options{
 		Store:    authenticator.FileStore{Path: filepath.Join(b.dir, "key-"+sk.ID+".json")},
 		Presence: authenticator.PresenceFunc(k.confirm),
@@ -197,11 +199,14 @@ func (k *Key) confirm(op authenticator.Operation) bool {
 	if auto {
 		return true
 	}
-	if k.b.presence != nil {
+	k.mu.Lock()
+	mode := k.mode
+	k.mu.Unlock()
+	if mode == ModeTouchID && k.b.presence != nil {
 		return k.b.presence.Confirm(op)
 	}
-	// No presence provider: the window's Confirm and Deny buttons answer (or
-	// nobody does, and it times out as an untouched key).
+	// On screen: the window's Confirm and Deny buttons answer (or nobody does,
+	// and it times out as an untouched key).
 	ch := make(chan bool, 1)
 	k.mu.Lock()
 	k.ask = ch
@@ -217,6 +222,39 @@ func (k *Key) confirm(op authenticator.Operation) bool {
 	case <-time.After(25 * time.Second):
 		return false
 	}
+}
+
+// Modes of confirmation for a key that is not automatic.
+const (
+	ModeTouchID = "touchid" // the system's Touch ID prompt (macOS)
+	ModeScreen  = "screen"  // Approve and Deny on the key's card
+)
+
+// modeOrDefault is the saved mode, or Touch ID where a presence provider
+// exists and on-screen elsewhere.
+func (b *Bench) modeOrDefault(m string) string {
+	if m == ModeScreen || (m == ModeTouchID && b.presence != nil) {
+		return m
+	}
+	if b.presence != nil {
+		return ModeTouchID
+	}
+	return ModeScreen
+}
+
+// SetMode chooses how a key's requests are confirmed.
+func (b *Bench) SetMode(id, mode string) error {
+	k, err := b.key(id)
+	if err != nil {
+		return err
+	}
+	if mode != ModeScreen && !(mode == ModeTouchID && b.presence != nil) {
+		return errors.New("bench: that confirmation mode is not available here")
+	}
+	k.mu.Lock()
+	k.mode = mode
+	k.mu.Unlock()
+	return b.save()
 }
 
 // Approve answers a confirmation the window is showing (on: confirm).
@@ -455,7 +493,10 @@ type KeyInfo struct {
 	Plugged bool   `json:"plugged"`
 	Auto    bool   `json:"auto"`
 	// Asking is true while the window is expected to answer (Confirm / Deny).
-	Asking  bool      `json:"asking"`
+	Asking bool `json:"asking"`
+	// Mode is "touchid" or "screen"; TouchID says whether Touch ID exists here.
+	Mode    string    `json:"mode"`
+	TouchID bool      `json:"touchid"`
 	PIN     string    `json:"pin"`
 	Retries int       `json:"retries"`
 	Socket  string    `json:"socket"`
@@ -471,7 +512,7 @@ func (b *Bench) Snapshot() []KeyInfo {
 	for _, k := range keys {
 		retries := k.dev.Retries()
 		k.mu.Lock()
-		info := KeyInfo{ID: k.id, Name: k.name, State: k.state, What: k.what, Plugged: k.plugged, Auto: k.auto, Asking: k.ask != nil, PIN: k.pin, Retries: retries, Socket: k.sock(), Log: append([]LogLine{}, k.log...)}
+		info := KeyInfo{ID: k.id, Name: k.name, State: k.state, What: k.what, Plugged: k.plugged, Auto: k.auto, Asking: k.ask != nil, Mode: k.mode, TouchID: k.b.presence != nil, PIN: k.pin, Retries: retries, Socket: k.sock(), Log: append([]LogLine{}, k.log...)}
 		k.mu.Unlock()
 		out = append(out, info)
 	}

@@ -44,8 +44,8 @@ func main() {
 		p = authenticator.Never
 	case "ask":
 		p = authenticator.Terminal(os.Stdin, os.Stderr)
-	case "window":
-		p = nil // keys wait for the window's Confirm and Deny buttons (with -dir)
+	case "window", "screen":
+		p = nil // keys wait for the window's Approve and Deny buttons (with -dir)
 	case "touchid":
 		if !touchid.Available() {
 			fatal("Touch ID is not available here (macOS with a biometric sensor and cgo is needed)")

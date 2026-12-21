@@ -58,6 +58,10 @@ main { max-width: 1100px; margin: 0 auto; padding: 14px clamp(16px, 4vw, 40px) 6
 .pip { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
 .pip.off { background: var(--line); }
 .pips.low .pip:not(.off) { background: var(--bad); }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 5px 12px; background: var(--panel); }
+.seg button.on { background: var(--accent); color: #fff; }
+.seg button:disabled { opacity: .45; cursor: not-allowed; }
 .log { background: var(--bg); border-radius: 12px; padding: 8px 12px; font-size: 12.5px; color: var(--muted); max-height: 118px; overflow: auto; display: grid; gap: 2px; }
 .log b { color: var(--ink); font-weight: 600; }
 .log .empty { opacity: .7; }
@@ -96,10 +100,11 @@ function render(keys) {
       '<div class="top"><div class="key-icon">' + KEY + '</div>' +
       (editing === k.id ? '<input class="name-input" value="' + esc(k.name) + '" maxlength="40">' : '<span class="name" title="Click to rename">' + esc(k.name) + '</span>') +
       '<span class="chip">' + chipText[k.state] + '</span></div>' +
-      (k.asking ? '<div class="row"><button class="primary" data-act="approve">Confirm</button><button data-act="deny">Deny</button></div>' : '') +
+      (k.asking ? '<div class="row"><button class="primary" data-act="approve">Approve</button><button data-act="deny">Deny</button></div>' : '') +
       '<div class="what">' + esc(k.what ? (k.state === "waiting for confirm" ? "Waiting to confirm: " : "Working: ") + k.what : "") + '</div>' +
       '<div class="row"><span class="label">Plugged in</span><button class="switch ' + (k.plugged ? "on" : "") + '" data-act="plug" aria-label="Plugged in"></button></div>' +
-      '<div class="row"><span class="label">Confirm</span><button class="switch ' + (k.auto ? "on" : "") + '" data-act="auto" aria-label="Auto-confirm"></button><span class="small" style="color:var(--muted)">' + (k.auto ? "Automatic" : "Ask me each time") + '</span></div>' +
+      '<div class="row"><span class="label">Confirm</span><button class="switch ' + (k.auto ? "on" : "") + '" data-act="auto" aria-label="Auto-confirm"></button><span class="small" style="color:var(--muted)">' + (k.auto ? "Automatic" : "Ask each time") + '</span></div>' +
+      (k.auto ? "" : '<div class="row"><span class="label">Asks with</span><div class="seg"><button data-act="mode-screen" class="' + (k.mode === "screen" ? "on" : "") + '">On screen</button><button data-act="mode-touchid" class="' + (k.mode === "touchid" ? "on" : "") + '"' + (k.touchid ? "" : " disabled title=\"Touch ID is not available here\"") + '>Touch ID</button></div></div>') +
       '<div class="row"><span class="label">PIN</span><span class="pin">' + (revealed.has(k.id) ? esc(k.pin) : "••••") + '</span><button class="link" data-act="reveal">' + (revealed.has(k.id) ? "Hide" : "Reveal") + '</button><button class="link" data-act="pin">Change</button></div>' +
       '<div class="row"><span class="label">Tries left</span><span class="pips ' + (k.retries <= 3 ? "low" : "") + '">' + pips + '</span><span style="color:var(--muted);font-size:13px">' + k.retries + '</span></div>' +
       '<div class="log">' + log + '</div>' +
@@ -112,6 +117,8 @@ document.getElementById("keys").addEventListener("click", async (e) => {
   try {
     if (e.target.classList.contains("name")) { editing = id; await refresh(); const i = document.querySelector(".name-input"); if (i) { i.focus(); i.select(); } return; }
     if (act === "plug") await api("plug", { id, on: !e.target.classList.contains("on") });
+    else if (act === "mode-screen") await api("mode", { id, mode: "screen" });
+    else if (act === "mode-touchid") await api("mode", { id, mode: "touchid" });
     else if (act === "approve") await api("approve", { id, on: true });
     else if (act === "deny") await api("approve", { id, on: false });
     else if (act === "auto") await api("auto", { id, on: !e.target.classList.contains("on") });
