@@ -96,6 +96,7 @@ function render(keys) {
       '<div class="top"><div class="key-icon">' + KEY + '</div>' +
       (editing === k.id ? '<input class="name-input" value="' + esc(k.name) + '" maxlength="40">' : '<span class="name" title="Click to rename">' + esc(k.name) + '</span>') +
       '<span class="chip">' + chipText[k.state] + '</span></div>' +
+      (k.asking ? '<div class="row"><button class="primary" data-act="approve">Confirm</button><button data-act="deny">Deny</button></div>' : '') +
       '<div class="what">' + esc(k.what ? (k.state === "waiting for confirm" ? "Waiting to confirm: " : "Working: ") + k.what : "") + '</div>' +
       '<div class="row"><span class="label">Plugged in</span><button class="switch ' + (k.plugged ? "on" : "") + '" data-act="plug" aria-label="Plugged in"></button></div>' +
       '<div class="row"><span class="label">Confirm</span><button class="switch ' + (k.auto ? "on" : "") + '" data-act="auto" aria-label="Auto-confirm"></button><span class="small" style="color:var(--muted)">' + (k.auto ? "Automatic" : "Ask me each time") + '</span></div>' +
@@ -111,6 +112,8 @@ document.getElementById("keys").addEventListener("click", async (e) => {
   try {
     if (e.target.classList.contains("name")) { editing = id; await refresh(); const i = document.querySelector(".name-input"); if (i) { i.focus(); i.select(); } return; }
     if (act === "plug") await api("plug", { id, on: !e.target.classList.contains("on") });
+    else if (act === "approve") await api("approve", { id, on: true });
+    else if (act === "deny") await api("approve", { id, on: false });
     else if (act === "auto") await api("auto", { id, on: !e.target.classList.contains("on") });
     else if (act === "reveal") { revealed.has(id) ? revealed.delete(id) : revealed.add(id); }
     else if (act === "pin") { const p = prompt("New PIN (4 to 63 characters)"); if (p) await api("pin", { id, pin: p }); }

@@ -278,3 +278,39 @@ func TestControlSocketCarriesCommands(t *testing.T) {
 		}
 	}
 }
+
+// With no presence provider (the window answers), a request waits for Confirm
+// or Deny and the card says it is asking.
+func TestWindowConfirm(t *testing.T) {
+	dir, err := os.MkdirTemp("", "bw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	b, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	k, _ := b.key("a")
+	for _, answer := range []bool{true, false} {
+		res := make(chan bool, 1)
+		go func() { res <- k.confirm(authenticator.Operation{Kind: "getAssertion", RP: "example.com"}) }()
+		deadline := time.Now().Add(2 * time.Second)
+		for !b.Snapshot()[0].Asking {
+			if time.Now().After(deadline) {
+				t.Fatal("the key never asked")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := b.Approve("a", answer); err != nil {
+			t.Fatal(err)
+		}
+		if got := <-res; got != answer {
+			t.Fatalf("answered %v, got %v", answer, got)
+		}
+	}
+	if err := b.Approve("a", true); err == nil {
+		t.Fatal("approved with nothing waiting")
+	}
+}

@@ -48,6 +48,7 @@ type Key struct {
 	state    string
 	what     string
 	log      []LogLine
+	ask      chan bool // an in-window confirm in progress: the answer comes here
 	ln       net.Listener
 	conns    map[net.Conn]bool
 	acceptWG sync.WaitGroup
@@ -196,10 +197,45 @@ func (k *Key) confirm(op authenticator.Operation) bool {
 	if auto {
 		return true
 	}
-	if k.b.presence == nil {
+	if k.b.presence != nil {
+		return k.b.presence.Confirm(op)
+	}
+	// No presence provider: the window's Confirm and Deny buttons answer (or
+	// nobody does, and it times out as an untouched key).
+	ch := make(chan bool, 1)
+	k.mu.Lock()
+	k.ask = ch
+	k.mu.Unlock()
+	defer func() {
+		k.mu.Lock()
+		k.ask = nil
+		k.mu.Unlock()
+	}()
+	select {
+	case ok := <-ch:
+		return ok
+	case <-time.After(25 * time.Second):
 		return false
 	}
-	return k.b.presence.Confirm(op)
+}
+
+// Approve answers a confirmation the window is showing (on: confirm).
+func (b *Bench) Approve(id string, on bool) error {
+	k, err := b.key(id)
+	if err != nil {
+		return err
+	}
+	k.mu.Lock()
+	ch := k.ask
+	k.mu.Unlock()
+	if ch == nil {
+		return errors.New("bench: nothing is waiting to be confirmed")
+	}
+	select {
+	case ch <- on:
+	default:
+	}
+	return nil
 }
 
 func (k *Key) plug() error {
@@ -412,12 +448,14 @@ func (b *Bench) Reset(id string) error {
 
 // KeyInfo is what the control surface shows for one key.
 type KeyInfo struct {
-	ID      string    `json:"id"`
-	Name    string    `json:"name"`
-	State   string    `json:"state"`
-	What    string    `json:"what"`
-	Plugged bool      `json:"plugged"`
-	Auto    bool      `json:"auto"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	State   string `json:"state"`
+	What    string `json:"what"`
+	Plugged bool   `json:"plugged"`
+	Auto    bool   `json:"auto"`
+	// Asking is true while the window is expected to answer (Confirm / Deny).
+	Asking  bool      `json:"asking"`
 	PIN     string    `json:"pin"`
 	Retries int       `json:"retries"`
 	Socket  string    `json:"socket"`
@@ -433,7 +471,7 @@ func (b *Bench) Snapshot() []KeyInfo {
 	for _, k := range keys {
 		retries := k.dev.Retries()
 		k.mu.Lock()
-		info := KeyInfo{ID: k.id, Name: k.name, State: k.state, What: k.what, Plugged: k.plugged, Auto: k.auto, PIN: k.pin, Retries: retries, Socket: k.sock(), Log: append([]LogLine{}, k.log...)}
+		info := KeyInfo{ID: k.id, Name: k.name, State: k.state, What: k.what, Plugged: k.plugged, Auto: k.auto, Asking: k.ask != nil, PIN: k.pin, Retries: retries, Socket: k.sock(), Log: append([]LogLine{}, k.log...)}
 		k.mu.Unlock()
 		out = append(out, info)
 	}

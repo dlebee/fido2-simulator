@@ -10,7 +10,7 @@ import (
 )
 
 // Command is one thing a control surface asks the bench to do. Action is
-// "plug", "auto", "rename", "pin", "reset", "remove" or "add".
+// "plug", "auto", "rename", "pin", "reset", "remove", "approve" or "add".
 type Command struct {
 	Action string `json:"action"`
 	ID     string `json:"id"`
@@ -39,6 +39,8 @@ func (b *Bench) Apply(c Command) error {
 	case "add":
 		_, err := b.AddKey()
 		return err
+	case "approve":
+		return b.Approve(c.ID, c.On)
 	case "state":
 		return nil
 	}

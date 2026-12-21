@@ -48,12 +48,12 @@ examples/libfido2/demo /tmp/key.sock 1234     # with a PIN (start the key with -
 `scripts/e2e.sh` runs it against the simulator for no PIN, a right PIN, a
 wrong PIN, and an untouched key.
 
-## Several keys and a control app
+## Several keys and a control window
 
 ```sh
-go run ./cmd/fido2-simulator -dir /tmp/keys -presence touchid
-apps/macos/FIDO2Simulator/build.sh   # needs Xcode's command line tools
-open "apps/macos/FIDO2Simulator/build/FIDO2 Simulator.app" --args /tmp/keys
+go run ./cmd/fido2-simulator -dir /tmp/keys -app -presence touchid   # macOS: Touch ID confirms
+go run ./cmd/fido2-simulator -dir /tmp/keys -app -presence window     # any OS: Confirm button in the window
+go run ./cmd/fido2-simulator -dir /tmp/keys -window                   # reopen the window of a running simulator
 ```
 
 `-dir` runs a bench of simulated keys (two to start: **Key A** plugged in with
@@ -63,14 +63,17 @@ connections, so a client sees the key leave, as with USB. A client that lists
 `*.sock` in the folder sees every plugged-in key. Keys keep their credentials
 in the folder between runs.
 
-The macOS app (SwiftUI, `apps/macos/FIDO2Simulator`) talks to the simulator
-over `<folder>/control.ctl` ([docs/CONTROL.md](docs/CONTROL.md)): one card per
-key with its name (click to rename), a plugged-in switch, auto-confirm, its PIN
-(reveal, change), tries left, recent requests, reset and remove, and **Add
-key**. The key being used lights up live, and shows when it waits for you to
-confirm. `-ui 127.0.0.1:0 -open` also serves the same view as a web page,
-loopback only (off by default). A front end for another platform needs only the
-control protocol.
+`-app` opens the control window: one card per key with its name (click to
+rename), a plugged-in switch, auto-confirm, its PIN (reveal, change), tries
+left, recent requests, reset and remove, and **Add key**. The key being used
+lights up live and shows when it waits for you to confirm; with
+`-presence window` the card has Confirm and Deny buttons. The window is the
+control page in an app-style window (Chrome, Edge, Brave or Chromium in
+`--app` mode, so no tabs or address bar; the system browser if none is
+installed), served on a loopback port. Go code only, so it runs the same on
+macOS, Linux and Windows; Touch ID presence is macOS only (build tag), other
+systems use the window's buttons or auto-confirm. The same commands are on a
+local socket for scripts or another front end ([docs/CONTROL.md](docs/CONTROL.md)).
 
 ## Using it from your project
 
