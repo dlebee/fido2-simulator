@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"syscall"
 
 	"github.com/dlebee/fido2-simulator/authenticator"
+	"github.com/dlebee/fido2-simulator/bench"
 	"github.com/dlebee/fido2-simulator/presence/touchid"
 	"github.com/dlebee/fido2-simulator/transport"
 )
@@ -25,6 +27,9 @@ func main() {
 	presence := flag.String("presence", "ask", "user presence: always | never | ask (terminal y/N) | touchid (macOS Touch ID prompt)")
 	pin := flag.String("pin", "", "set this PIN at start")
 	noHMAC := flag.Bool("no-hmac-secret", false, "leave the hmac-secret extension out, like a key without it")
+	dir := flag.String("dir", "", "run several keys: a folder whose <key>.sock files are the plugged-in keys, with a control page (-ui); each key has its own PIN and state")
+	ui := flag.String("ui", "127.0.0.1:0", "with -dir: where the control page listens (loopback only)")
+	open := flag.Bool("open", false, "with -dir: open the control page in the default browser (macOS)")
 	reset := flag.Bool("reset", false, "factory reset the key at start (new root secret, no PIN)")
 	flag.Parse()
 
@@ -43,6 +48,10 @@ func main() {
 		p = touchid.Presence()
 	default:
 		fatal("unknown -presence %q", *presence)
+	}
+	if *dir != "" {
+		runBench(*dir, *ui, *open, p)
+		return
 	}
 	var st authenticator.Store = &authenticator.MemStore{}
 	if *state != "" {
@@ -98,4 +107,27 @@ func main() {
 func fatal(f string, a ...any) {
 	fmt.Fprintf(os.Stderr, "fido2-simulator: "+f+"\n", a...)
 	os.Exit(1)
+}
+
+// runBench runs several keys with a control page until interrupted.
+func runBench(dir, ui string, open bool, p authenticator.Presence) {
+	b, err := bench.Open(dir, p)
+	if err != nil {
+		fatal("%v", err)
+	}
+	defer b.Close()
+	url, stop, err := b.ServeUI(ui)
+	if err != nil {
+		fatal("%v", err)
+	}
+	defer stop()
+	fmt.Fprintf(os.Stderr, "fido2-simulator: keys in %s (a plugged-in key is a <key>.sock file there)\n", dir)
+	fmt.Fprintf(os.Stderr, "fido2-simulator: control page %s\n", url)
+	fmt.Fprintln(os.Stderr, "fido2-simulator: SOFTWARE keys for testing; not secure authenticators")
+	if open {
+		_ = exec.Command("open", url).Start()
+	}
+	c := make(chan os.Signal, 1)
+	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
+	<-c
 }

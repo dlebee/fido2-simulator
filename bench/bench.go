@@ -1,0 +1,466 @@
+// Package bench runs several simulated keys at once, the way a person has
+// several security keys: each key can be plugged in or unplugged, has its own
+// PIN and credentials, and shows what it is doing. A plugged-in key listens on
+// its own Unix socket in one folder; unplugging closes the socket and its
+// connections, so a client sees the key leave, as with USB.
+package bench
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/dlebee/fido2-simulator/authenticator"
+)
+
+// State of a key as shown: unplugged, idle (plugged in), in use (a request is
+// being handled) or waiting (for the user to confirm).
+const (
+	Unplugged = "unplugged"
+	Idle      = "idle"
+	InUse     = "in use"
+	Waiting   = "waiting for confirm"
+)
+
+// LogLine is one line of a key's recent activity.
+type LogLine struct {
+	Time time.Time `json:"time"`
+	Text string    `json:"text"`
+}
+
+// Key is one simulated key.
+type Key struct {
+	b    *Bench
+	id   string
+	dev  *authenticator.Device
+	pin  string
+	name string
+
+	mu       sync.Mutex
+	plugged  bool
+	auto     bool
+	state    string
+	what     string
+	log      []LogLine
+	ln       net.Listener
+	conns    map[net.Conn]bool
+	acceptWG sync.WaitGroup
+}
+
+// Bench is the set of keys.
+type Bench struct {
+	dir      string
+	presence authenticator.Presence
+
+	mu   sync.Mutex
+	keys []*Key
+	next int
+}
+
+type saved struct {
+	Keys []savedKey `json:"keys"`
+}
+type savedKey struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	PIN     string `json:"pin"`
+	Auto    bool   `json:"auto"`
+	Plugged bool   `json:"plugged"`
+}
+
+// Open opens (or creates) a bench in dir. presence answers for keys that are
+// not set to auto-confirm. A new bench has two keys, the first plugged in.
+func Open(dir string, presence authenticator.Presence) (*Bench, error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	b := &Bench{dir: dir, presence: presence}
+	raw, err := os.ReadFile(filepath.Join(dir, "bench.json"))
+	var sv saved
+	if err == nil {
+		if err := json.Unmarshal(raw, &sv); err != nil {
+			return nil, err
+		}
+	}
+	if len(sv.Keys) == 0 {
+		sv.Keys = []savedKey{
+			{ID: "a", Name: "Key A", PIN: "1234", Plugged: true},
+			{ID: "b", Name: "Key B", PIN: "5678"},
+		}
+	}
+	for _, k := range sv.Keys {
+		if _, err := b.add(k); err != nil {
+			return nil, err
+		}
+	}
+	return b, b.save()
+}
+
+func (b *Bench) save() error {
+	b.mu.Lock()
+	var sv saved
+	for _, k := range b.keys {
+		k.mu.Lock()
+		sv.Keys = append(sv.Keys, savedKey{ID: k.id, Name: k.name, PIN: k.pin, Auto: k.auto, Plugged: k.plugged})
+		k.mu.Unlock()
+	}
+	b.mu.Unlock()
+	raw, _ := json.MarshalIndent(sv, "", "  ")
+	return os.WriteFile(filepath.Join(b.dir, "bench.json"), raw, 0o600)
+}
+
+func (b *Bench) add(sk savedKey) (*Key, error) {
+	k := &Key{b: b, id: sk.ID, name: sk.Name, pin: sk.PIN, auto: sk.Auto, state: Unplugged, conns: map[net.Conn]bool{}}
+	dev, err := authenticator.New(authenticator.Options{
+		Store:    authenticator.FileStore{Path: filepath.Join(b.dir, "key-"+sk.ID+".json")},
+		Presence: authenticator.PresenceFunc(k.confirm),
+		OnEvent:  k.onEvent,
+	})
+	if err != nil {
+		return nil, err
+	}
+	k.dev = dev
+	if sk.PIN != "" {
+		if err := dev.SetPIN(sk.PIN); err != nil {
+			return nil, err
+		}
+	}
+	b.mu.Lock()
+	b.keys = append(b.keys, k)
+	var n int
+	if _, e := fmt.Sscanf(sk.ID, "k%d", &n); e == nil && n >= b.next {
+		b.next = n + 1
+	}
+	b.mu.Unlock()
+	if sk.Plugged {
+		if err := k.plug(); err != nil {
+			return nil, err
+		}
+	}
+	return k, nil
+}
+
+func (k *Key) sock() string { return filepath.Join(k.b.dir, k.id+".sock") }
+
+func (k *Key) addLog(text string) {
+	k.log = append(k.log, LogLine{Time: time.Now(), Text: text})
+	if len(k.log) > 40 {
+		k.log = k.log[len(k.log)-40:]
+	}
+}
+
+func (k *Key) onEvent(e authenticator.Event) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	switch e.Kind {
+	case "register":
+		k.state, k.what = InUse, "register with "+e.RP
+		k.addLog("Asked to register with " + e.RP)
+	case "assert":
+		k.state, k.what = InUse, "confirm for "+e.RP
+		k.addLog("Asked to confirm for " + e.RP)
+	case "waiting":
+		k.state = Waiting
+	case "confirmed":
+		k.state = InUse
+		k.addLog("Confirmed")
+	case "denied":
+		k.state = InUse
+		k.addLog("Not confirmed")
+	case "pin-ok":
+		k.addLog("PIN accepted")
+	case "pin-wrong":
+		k.addLog("Wrong PIN")
+	case "pin-set":
+		k.addLog("PIN set by the client")
+	case "done":
+		if k.plugged {
+			k.state = Idle
+		}
+		k.what = ""
+	}
+}
+
+// confirm answers a presence request: automatically, or through the bench's
+// presence provider (Touch ID, a terminal prompt).
+func (k *Key) confirm(op authenticator.Operation) bool {
+	k.mu.Lock()
+	auto := k.auto
+	k.mu.Unlock()
+	if auto {
+		return true
+	}
+	if k.b.presence == nil {
+		return false
+	}
+	return k.b.presence.Confirm(op)
+}
+
+func (k *Key) plug() error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if k.plugged {
+		return nil
+	}
+	_ = os.Remove(k.sock())
+	ln, err := net.Listen("unix", k.sock())
+	if err != nil {
+		return err
+	}
+	_ = os.Chmod(k.sock(), 0o600)
+	k.ln, k.plugged, k.state = ln, true, Idle
+	k.addLog("Plugged in")
+	k.acceptWG.Add(1)
+	go k.accept(ln)
+	return nil
+}
+
+func (k *Key) accept(ln net.Listener) {
+	defer k.acceptWG.Done()
+	for {
+		c, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		k.mu.Lock()
+		if !k.plugged {
+			k.mu.Unlock()
+			c.Close()
+			continue
+		}
+		k.conns[c] = true
+		k.mu.Unlock()
+		go func() {
+			serveConn(c, k.dev)
+			k.mu.Lock()
+			delete(k.conns, c)
+			k.mu.Unlock()
+		}()
+	}
+}
+
+func (k *Key) unplug() {
+	k.mu.Lock()
+	if !k.plugged {
+		k.mu.Unlock()
+		return
+	}
+	ln := k.ln
+	conns := make([]net.Conn, 0, len(k.conns))
+	for c := range k.conns {
+		conns = append(conns, c)
+	}
+	k.plugged, k.state, k.what, k.ln = false, Unplugged, "", nil
+	k.addLog("Unplugged")
+	k.mu.Unlock()
+	ln.Close()
+	_ = os.Remove(k.sock())
+	for _, c := range conns {
+		c.Close()
+	}
+}
+
+// ---- operations ----
+
+var errNoKey = errors.New("bench: no such key")
+
+func (b *Bench) key(id string) (*Key, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, k := range b.keys {
+		if k.id == id {
+			return k, nil
+		}
+	}
+	return nil, errNoKey
+}
+
+// AddKey adds a key (unplugged) with a PIN derived from its number.
+func (b *Bench) AddKey() (string, error) {
+	b.mu.Lock()
+	n := b.next
+	for {
+		exists := false
+		for _, k := range b.keys {
+			if k.id == fmt.Sprintf("k%d", n) {
+				exists = true
+			}
+		}
+		if !exists {
+			break
+		}
+		n++
+	}
+	b.next = n + 1
+	count := len(b.keys)
+	b.mu.Unlock()
+	letter := string(rune('A' + count%26))
+	id := fmt.Sprintf("k%d", n)
+	if _, err := b.add(savedKey{ID: id, Name: "Key " + letter, PIN: fmt.Sprintf("%04d", 1111*((count%9)+1))}); err != nil {
+		return "", err
+	}
+	return id, b.save()
+}
+
+// RemoveKey unplugs a key and deletes it (and its state).
+func (b *Bench) RemoveKey(id string) error {
+	k, err := b.key(id)
+	if err != nil {
+		return err
+	}
+	k.unplug()
+	b.mu.Lock()
+	for i, x := range b.keys {
+		if x == k {
+			b.keys = append(b.keys[:i], b.keys[i+1:]...)
+			break
+		}
+	}
+	b.mu.Unlock()
+	_ = os.Remove(filepath.Join(b.dir, "key-"+id+".json"))
+	return b.save()
+}
+
+// Plug plugs a key in or out.
+func (b *Bench) Plug(id string, in bool) error {
+	k, err := b.key(id)
+	if err != nil {
+		return err
+	}
+	if in {
+		err = k.plug()
+	} else {
+		k.unplug()
+	}
+	if err != nil {
+		return err
+	}
+	return b.save()
+}
+
+// SetAuto turns auto-confirm on or off for a key.
+func (b *Bench) SetAuto(id string, on bool) error {
+	k, err := b.key(id)
+	if err != nil {
+		return err
+	}
+	k.mu.Lock()
+	k.auto = on
+	k.mu.Unlock()
+	return b.save()
+}
+
+// Rename renames a key.
+func (b *Bench) Rename(id, name string) error {
+	k, err := b.key(id)
+	if err != nil {
+		return err
+	}
+	if name == "" || len(name) > 40 {
+		return errors.New("bench: a name is 1 to 40 characters")
+	}
+	k.mu.Lock()
+	k.name = name
+	k.mu.Unlock()
+	return b.save()
+}
+
+// SetPIN changes a key's PIN (4 to 63 characters) and resets its tries.
+func (b *Bench) SetPIN(id, pin string) error {
+	k, err := b.key(id)
+	if err != nil {
+		return err
+	}
+	if len(pin) < 4 || len(pin) > 63 {
+		return errors.New("bench: a PIN is 4 to 63 characters")
+	}
+	if err := k.dev.SetPIN(pin); err != nil {
+		return err
+	}
+	k.mu.Lock()
+	k.pin = pin
+	k.addLog("PIN changed")
+	k.mu.Unlock()
+	return b.save()
+}
+
+// Reset wipes a key's credentials and PIN, then gives it its PIN again, as a
+// factory reset followed by setting the PIN.
+func (b *Bench) Reset(id string) error {
+	k, err := b.key(id)
+	if err != nil {
+		return err
+	}
+	if err := k.dev.Reset(); err != nil {
+		return err
+	}
+	k.mu.Lock()
+	pin := k.pin
+	k.addLog("Reset: credentials wiped")
+	k.mu.Unlock()
+	if pin != "" {
+		return k.dev.SetPIN(pin)
+	}
+	return nil
+}
+
+// KeyInfo is what the control surface shows for one key.
+type KeyInfo struct {
+	ID      string    `json:"id"`
+	Name    string    `json:"name"`
+	State   string    `json:"state"`
+	What    string    `json:"what"`
+	Plugged bool      `json:"plugged"`
+	Auto    bool      `json:"auto"`
+	PIN     string    `json:"pin"`
+	Retries int       `json:"retries"`
+	Socket  string    `json:"socket"`
+	Log     []LogLine `json:"log"`
+}
+
+// Snapshot is the current state of every key, in order.
+func (b *Bench) Snapshot() []KeyInfo {
+	b.mu.Lock()
+	keys := append([]*Key(nil), b.keys...)
+	b.mu.Unlock()
+	out := make([]KeyInfo, 0, len(keys))
+	for _, k := range keys {
+		retries := k.dev.Retries()
+		k.mu.Lock()
+		info := KeyInfo{ID: k.id, Name: k.name, State: k.state, What: k.what, Plugged: k.plugged, Auto: k.auto, PIN: k.pin, Retries: retries, Socket: k.sock(), Log: append([]LogLine(nil), k.log...)}
+		k.mu.Unlock()
+		out = append(out, info)
+	}
+	return out
+}
+
+// Dir is the folder whose *.sock files are the plugged-in keys.
+func (b *Bench) Dir() string { return b.dir }
+
+// Close unplugs every key.
+func (b *Bench) Close() {
+	b.mu.Lock()
+	keys := append([]*Key(nil), b.keys...)
+	b.mu.Unlock()
+	for _, k := range keys {
+		k.unplug()
+	}
+}
+
+// Sockets lists the sockets of the plugged-in keys, sorted.
+func (b *Bench) Sockets() []string {
+	var out []string
+	for _, k := range b.Snapshot() {
+		if k.Plugged {
+			out = append(out, k.Socket)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

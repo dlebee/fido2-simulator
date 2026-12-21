@@ -50,7 +50,29 @@ type Options struct {
 	Presence Presence // default: Always
 	// NoHMAC leaves hmac-secret out of getInfo, like a key without the extension.
 	NoHMAC bool
+	// OnEvent, when set, is told what the key is doing (see Event). It is
+	// called while the key handles a command: it must return quickly and must
+	// not call back into the Device.
+	OnEvent func(Event)
 }
+
+// Event is something the key did, for a control surface to show.
+type Event struct {
+	// Kind: "register" and "assert" (a request started), "waiting" (waiting for
+	// presence), "confirmed" or "denied" (the presence answer), "pin-ok",
+	// "pin-wrong", "pin-set", and "done" (the request ended).
+	Kind string
+	RP   string
+}
+
+func (d *Device) emit(kind, rp string) {
+	if d.opts.OnEvent != nil {
+		d.opts.OnEvent(Event{Kind: kind, RP: rp})
+	}
+}
+
+// HasPIN reports whether a PIN is set.
+func (d *Device) HasPIN() bool { d.mu.Lock(); defer d.mu.Unlock(); return d.st.PINHash != nil }
 
 // Device is one simulated key. It is safe for concurrent use by several
 // transport connections; CTAP commands run one at a time.
@@ -152,8 +174,10 @@ func (d *Device) ctap(cmd byte, body []byte) (byte, []byte) {
 	case 0x06:
 		return d.clientPin(body)
 	case 0x01:
+		defer d.emit("done", "")
 		return d.makeCredential(body)
 	case 0x02:
+		defer d.emit("done", "")
 		return d.getAssertion(body)
 	}
 	return StatusInvalidCmd, nil
@@ -299,6 +323,7 @@ func (d *Device) clientPin(body []byte) (byte, []byte) {
 		d.st.PINHash = h[:16]
 		d.st.Retries = 8
 		d.save()
+		d.emit("pin-set", "")
 		return 0, nil
 	case 5: // getPinToken
 		if d.st.PINHash == nil {
@@ -318,6 +343,7 @@ func (d *Device) clientPin(body []byte) (byte, []byte) {
 		d.st.Retries--
 		d.save()
 		if !ok || subtle.ConstantTimeCompare(got, d.st.PINHash) != 1 {
+			d.emit("pin-wrong", "")
 			if d.st.Retries == 0 {
 				return StatusPinBlocked, nil
 			}
@@ -325,6 +351,7 @@ func (d *Device) clientPin(body []byte) (byte, []byte) {
 		}
 		d.st.Retries = 8
 		d.save()
+		d.emit("pin-ok", "")
 		d.pinToken = make([]byte, 32)
 		rand.Read(d.pinToken)
 		return 0, enc(map[int][]byte{2: s.encrypt(d.pinToken)})
@@ -351,7 +378,14 @@ func (d *Device) uvOK(param, clientDataHash []byte) (uv bool, status byte) {
 // commands are serialised, as on a real key.
 func (d *Device) present(kind, rp string) bool {
 	d.touches.Add(1)
-	return d.opts.Presence.Confirm(Operation{Kind: kind, RP: rp})
+	d.emit("waiting", rp)
+	ok := d.opts.Presence.Confirm(Operation{Kind: kind, RP: rp})
+	if ok {
+		d.emit("confirmed", rp)
+	} else {
+		d.emit("denied", rp)
+	}
+	return ok
 }
 
 func (d *Device) makeCredential(body []byte) (byte, []byte) {
@@ -366,6 +400,7 @@ func (d *Device) makeCredential(body []byte) (byte, []byte) {
 	if cbor.Unmarshal(body, &req) != nil || req.Hash == nil {
 		return StatusInvalidParam, nil
 	}
+	d.emit("register", req.RP.ID)
 	uv, st := d.uvOK(req.PAuth, req.Hash)
 	if st != 0 {
 		return st, nil
@@ -429,6 +464,9 @@ func (d *Device) getAssertion(body []byte) (byte, []byte) {
 	}
 	if c == nil {
 		return StatusNoCredentials, nil
+	}
+	if up, ok := req.Opts["up"]; !ok || up {
+		d.emit("assert", req.RP)
 	}
 	flags := byte(0x01)
 	if up, ok := req.Opts["up"]; ok && !up {

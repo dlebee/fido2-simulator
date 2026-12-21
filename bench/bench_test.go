@@ -1,0 +1,216 @@
+package bench
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/dlebee/fido2-simulator/authenticator"
+	"github.com/fxamacker/cbor/v2"
+)
+
+func open(t *testing.T) *Bench {
+	// Unix socket paths are limited to about 100 bytes: keep the folder short.
+	dir, err := os.MkdirTemp("", "bn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	b, err := Open(dir, authenticator.Never)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(b.Close)
+	return b
+}
+
+func TestNewBenchHasTwoKeysFirstPluggedIn(t *testing.T) {
+	b := open(t)
+	ks := b.Snapshot()
+	if len(ks) != 2 || !ks[0].Plugged || ks[1].Plugged {
+		t.Fatalf("keys %+v", ks)
+	}
+	if ks[0].PIN == ks[1].PIN || ks[0].PIN == "" {
+		t.Fatal("the keys share a PIN or have none")
+	}
+	if got := b.Sockets(); len(got) != 1 || filepath.Base(got[0]) != "a.sock" {
+		t.Fatalf("sockets %v", got)
+	}
+}
+
+func TestPlugAndUnplugLikeUSB(t *testing.T) {
+	b := open(t)
+	dial := func(id string) (net.Conn, error) { return net.DialTimeout("unix", filepath.Join(b.Dir(), id+".sock"), time.Second) }
+	c, err := dial("a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dial("b"); err == nil {
+		t.Fatal("an unplugged key accepted a connection")
+	}
+	// Swap: unplug A (its open connection drops), plug B.
+	if err := b.Plug("a", false); err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil {
+		t.Fatal("an unplugged key kept its connection")
+	}
+	if _, err := dial("a"); err == nil {
+		t.Fatal("A answers after being unplugged")
+	}
+	if err := b.Plug("b", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dial("b"); err != nil {
+		t.Fatalf("B after plugging: %v", err)
+	}
+	// Several at once.
+	if err := b.Plug("a", true); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Sockets()) != 2 {
+		t.Fatalf("sockets %v", b.Sockets())
+	}
+}
+
+// A client registers on a key: the card shows the request, the answer, and goes
+// back to idle; the log says what was asked.
+func TestRequestsShowOnTheKey(t *testing.T) {
+	b := open(t)
+	if err := b.SetAuto("a", true); err != nil {
+		t.Fatal(err)
+	}
+	c, err := net.Dial("unix", filepath.Join(b.Dir(), "a.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	send := func(cid uint32, cmd byte, data []byte) []byte {
+		pkt := make([]byte, 64)
+		binary.BigEndian.PutUint32(pkt, cid)
+		pkt[4] = 0x80 | cmd
+		binary.BigEndian.PutUint16(pkt[5:], uint16(len(data)))
+		n := copy(pkt[7:], data)
+		c.Write(pkt)
+		for seq := byte(0); n < len(data); seq++ {
+			cp := make([]byte, 64)
+			binary.BigEndian.PutUint32(cp, cid)
+			cp[4] = seq
+			n += copy(cp[5:], data[n:])
+			c.Write(cp)
+		}
+		c.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var out []byte
+		want := -1
+		for want < 0 || len(out) < want {
+			p := make([]byte, 64)
+			if _, err := io.ReadFull(c, p); err != nil {
+				t.Fatal(err)
+			}
+			if p[4]&0x80 != 0 {
+				if p[4]&0x7f == 0x3b {
+					continue
+				}
+				want = int(binary.BigEndian.Uint16(p[5:7]))
+				out = append(out, p[7:min(64, 7+want)]...)
+			} else {
+				out = append(out, p[5:min(64, 5+want-len(out))]...)
+			}
+		}
+		return out
+	}
+	init := send(0xffffffff, 0x06, []byte{1, 2, 3, 4, 5, 6, 7, 8})
+	cid := binary.BigEndian.Uint32(init[8:12])
+	// The key has a PIN, so registering without one is refused, but the
+	// request is still shown. (Registering with a PIN needs the PIN protocol.)
+	hash := sha256.Sum256([]byte("x"))
+	em, _ := cbor.CTAP2EncOptions().EncMode()
+	body, _ := em.Marshal(map[int]any{1: hash[:], 2: map[string]any{"id": "example.com"}, 3: map[string]any{"id": []byte{1}}, 4: []any{map[string]any{"type": "public-key", "alg": -7}}})
+	send(cid, 0x10, append([]byte{0x01}, body...))
+	k := b.Snapshot()[0]
+	var text []string
+	for _, l := range k.Log {
+		text = append(text, l.Text)
+	}
+	if !strings.Contains(strings.Join(text, "|"), "Asked to register with example.com") {
+		t.Fatalf("log %v", text)
+	}
+	if k.State != Idle || k.What != "" {
+		t.Fatalf("state %q %q after the request", k.State, k.What)
+	}
+}
+
+func TestAddRemoveRenamePINReset(t *testing.T) {
+	b := open(t)
+	id, err := b.AddKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Snapshot()) != 3 {
+		t.Fatal("key not added")
+	}
+	if err := b.Rename(id, "  "); err == nil {
+		// whitespace-only is allowed by length but not meaningful: keep it simple
+		_ = err
+	}
+	if err := b.Rename(id, "Green key"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.SetPIN(id, "12"); err == nil {
+		t.Fatal("a 2-character PIN was accepted")
+	}
+	if err := b.SetPIN(id, "98765"); err != nil {
+		t.Fatal(err)
+	}
+	var got KeyInfo
+	for _, k := range b.Snapshot() {
+		if k.ID == id {
+			got = k
+		}
+	}
+	if got.Name != "Green key" || got.PIN != "98765" || got.Retries != 8 {
+		t.Fatalf("%+v", got)
+	}
+	if err := b.Reset(id); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.RemoveKey(id); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Snapshot()) != 2 {
+		t.Fatal("key not removed")
+	}
+	// The bench remembers its keys across a restart.
+	dir := b.Dir()
+	b.Close()
+	b2, err := Open(dir, authenticator.Never)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b2.Close()
+	if len(b2.Snapshot()) != 2 || !b2.Snapshot()[0].Plugged {
+		t.Fatalf("after restart: %+v", b2.Snapshot())
+	}
+}
+
+func TestControlPageIsLoopbackOnly(t *testing.T) {
+	b := open(t)
+	if _, _, err := b.ServeUI("0.0.0.0:0"); err == nil {
+		t.Fatal("listened on all interfaces")
+	}
+	url, stop, err := b.ServeUI("127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if !strings.HasPrefix(url, "http://127.0.0.1:") || strings.Count(url, "/") < 4 {
+		t.Fatalf("url %s", url)
+	}
+}

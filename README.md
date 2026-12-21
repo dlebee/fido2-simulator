@@ -48,6 +48,25 @@ examples/libfido2/demo /tmp/key.sock 1234     # with a PIN (start the key with -
 `scripts/e2e.sh` runs it against the simulator for no PIN, a right PIN, a
 wrong PIN, and an untouched key.
 
+## Several keys and a control page
+
+```sh
+go run ./cmd/fido2-simulator -dir /tmp/keys -presence touchid -open
+```
+
+`-dir` runs a bench of simulated keys (two to start, **Key A** plugged in with
+PIN 1234 and **Key B** unplugged with PIN 5678). Each plugged-in key is a
+`<key>.sock` file in the folder; unplugging removes it and drops its
+connections, so a client sees the key leave, as with USB. A client that lists
+`*.sock` in the folder sees every plugged-in key (`examples/libfido2` takes one
+path; list the folder for several).
+
+The control page (`-ui`, loopback only, behind a random path; `-open` opens it
+on macOS) shows each key as a card: plugged in or not, whether it is idle, in
+use or waiting for you to confirm (with what was asked), its PIN (reveal and
+change), tries left, a short log, auto-confirm, reset and remove, and **Add
+key**. Keys keep their credentials in the folder between runs.
+
 ## Using it from your project
 
 Go: import `github.com/dlebee/fido2-simulator/authenticator` and run a

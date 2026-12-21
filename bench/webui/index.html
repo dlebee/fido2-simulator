@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FIDO2 Simulator</title>
+<style>
+:root {
+  --bg: #f3f2fa; --panel: #ffffff; --ink: #1d1a33; --muted: #6a6785; --line: #e1def2;
+  --accent: #6c4cf1; --accent-soft: #ece8ff; --ok: #1f9d6b; --warn: #c98200; --warn-soft: #fff3d6; --bad: #d4453b;
+  --shadow: 0 1px 2px rgba(40,30,90,.06), 0 10px 30px rgba(40,30,90,.08);
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #14122a; --panel: #1d1a3b; --ink: #f0eeff; --muted: #9c99c4; --line: #322e5c;
+    --accent: #9b84ff; --accent-soft: #2b2560; --ok: #4ed6a0; --warn: #f0b64a; --warn-soft: #3a2f12; --bad: #ff7a70;
+    --shadow: 0 1px 2px rgba(0,0,0,.3), 0 10px 30px rgba(0,0,0,.35); }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 14px; padding: 22px clamp(16px, 4vw, 40px) 8px; max-width: 1100px; margin: 0 auto; flex-wrap: wrap; }
+.logo { width: 44px; height: 44px; border-radius: 12px; background: linear-gradient(135deg, var(--accent), #3ec6ff); display: grid; place-items: center; box-shadow: var(--shadow); }
+.logo svg { width: 24px; height: 24px; fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+h1 { font-size: 22px; margin: 0; letter-spacing: -.01em; }
+header p { margin: 0; color: var(--muted); font-size: 13px; }
+header .grow { flex: 1; }
+button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink); border-radius: 10px; padding: 7px 13px; cursor: pointer; }
+button:hover { border-color: var(--accent); }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.link { border: 0; background: none; color: var(--accent); padding: 2px 6px; }
+button.danger:hover { border-color: var(--bad); color: var(--bad); }
+main { max-width: 1100px; margin: 0 auto; padding: 14px clamp(16px, 4vw, 40px) 60px; display: grid; gap: 18px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr)); }
+.card { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 18px; padding: 18px 18px 14px; box-shadow: var(--shadow); display: grid; gap: 14px; transition: border-color .2s, opacity .2s; }
+.card.unplugged { opacity: .72; }
+.card.inuse, .card.waiting { border-color: var(--accent); }
+.card.inuse::after, .card.waiting::after { content: ""; position: absolute; inset: -2px; border-radius: 20px; border: 2px solid var(--accent); animation: pulse 1.4s ease-out infinite; pointer-events: none; }
+.card.waiting::after { border-color: var(--warn); }
+@keyframes pulse { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(1.025); } }
+.top { display: flex; align-items: center; gap: 12px; }
+.key-icon { width: 40px; height: 40px; border-radius: 11px; background: var(--accent-soft); display: grid; place-items: center; flex: none; }
+.key-icon svg { width: 22px; height: 22px; stroke: var(--accent); fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.name { font-size: 17px; font-weight: 650; cursor: text; border-radius: 6px; padding: 1px 4px; margin-left: -4px; }
+.name:hover { background: var(--accent-soft); }
+.name-input { font: inherit; font-size: 17px; font-weight: 650; border: 1px solid var(--accent); border-radius: 6px; background: var(--bg); color: var(--ink); padding: 1px 4px; width: 180px; }
+.chip { margin-left: auto; padding: 4px 11px; border-radius: 999px; font-size: 12.5px; font-weight: 600; background: var(--accent-soft); color: var(--muted); white-space: nowrap; }
+.idle .chip { color: var(--ok); }
+.inuse .chip { background: var(--accent); color: #fff; }
+.waiting .chip { background: var(--warn-soft); color: var(--warn); }
+.what { font-size: 13.5px; color: var(--accent); font-weight: 600; min-height: 1.2em; }
+.waiting .what { color: var(--warn); }
+.row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.row .label { color: var(--muted); font-size: 13px; width: 86px; }
+.switch { position: relative; width: 42px; height: 24px; border-radius: 999px; background: var(--line); border: 0; padding: 0; cursor: pointer; flex: none; }
+.switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; transition: transform .18s; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+.switch.on { background: var(--ok); }
+.switch.on::after { transform: translateX(18px); }
+.pin { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 15px; letter-spacing: .08em; min-width: 5.5em; }
+.pips { display: flex; gap: 4px; }
+.pip { width: 10px; height: 10px; border-radius: 50%; background: var(--ok); }
+.pip.off { background: var(--line); }
+.pips.low .pip:not(.off) { background: var(--bad); }
+.log { background: var(--bg); border-radius: 12px; padding: 8px 12px; font-size: 12.5px; color: var(--muted); max-height: 118px; overflow: auto; display: grid; gap: 2px; }
+.log b { color: var(--ink); font-weight: 600; }
+.log .empty { opacity: .7; }
+.foot { display: flex; gap: 8px; justify-content: flex-end; }
+.hint { max-width: 1100px; margin: 0 auto; padding: 0 clamp(16px, 4vw, 40px); color: var(--muted); font-size: 13px; }
+.hint code { background: var(--accent-soft); padding: 1px 6px; border-radius: 6px; font-size: 12px; word-break: break-all; }
+</style>
+</head>
+<body>
+<header>
+  <div class="logo"><svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M21 12v2"/></svg></div>
+  <div><h1>FIDO2 Simulator</h1><p>Software security keys for testing. Plug them in and out like real ones.</p></div>
+  <span class="grow"></span>
+  <button class="primary" id="add">Add key</button>
+</header>
+<p class="hint" id="hint"></p>
+<main id="keys"></main>
+<script>
+const base = location.pathname.replace(/\/?$/, "/");
+const revealed = new Set();
+let editing = null;
+const api = (action, body) => fetch(base + "api/" + action, { method: "POST", body: JSON.stringify(body || {}) }).then((r) => r.ok ? r.json() : r.text().then((t) => Promise.reject(new Error(t))));
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const KEY = '<svg viewBox="0 0 24 24"><circle cx="8" cy="12" r="4"/><path d="M12 12h9M18 12v3M21 12v2"/></svg>';
+const stateClass = { "unplugged": "unplugged", "idle": "idle", "in use": "inuse", "waiting for confirm": "waiting" };
+const chipText = { "unplugged": "Unplugged", "idle": "Plugged in", "in use": "In use", "waiting for confirm": "Waiting for you to confirm" };
+function render(keys) {
+  const root = document.getElementById("keys");
+  if (editing && document.activeElement && document.activeElement.classList.contains("name-input")) return; // do not disturb typing
+  root.innerHTML = keys.map((k) => {
+    const cls = stateClass[k.state] || "";
+    const pips = Array.from({ length: 8 }, (_, i) => '<span class="pip' + (i < k.retries ? "" : " off") + '"></span>').join("");
+    const log = k.log.length ? k.log.slice().reverse().slice(0, 8).map((l) => "<div><b>" + new Date(l.time).toLocaleTimeString() + "</b> " + esc(l.text) + "</div>").join("") : '<div class="empty">Nothing yet.</div>';
+    return '<section class="card ' + cls + '" data-id="' + k.id + '">' +
+      '<div class="top"><div class="key-icon">' + KEY + '</div>' +
+      (editing === k.id ? '<input class="name-input" value="' + esc(k.name) + '" maxlength="40">' : '<span class="name" title="Click to rename">' + esc(k.name) + '</span>') +
+      '<span class="chip">' + chipText[k.state] + '</span></div>' +
+      '<div class="what">' + esc(k.what ? (k.state === "waiting for confirm" ? "Waiting to confirm: " : "Working: ") + k.what : "") + '</div>' +
+      '<div class="row"><span class="label">Plugged in</span><button class="switch ' + (k.plugged ? "on" : "") + '" data-act="plug" aria-label="Plugged in"></button></div>' +
+      '<div class="row"><span class="label">Confirm</span><button class="switch ' + (k.auto ? "on" : "") + '" data-act="auto" aria-label="Auto-confirm"></button><span class="small" style="color:var(--muted)">' + (k.auto ? "Automatic" : "Ask me each time") + '</span></div>' +
+      '<div class="row"><span class="label">PIN</span><span class="pin">' + (revealed.has(k.id) ? esc(k.pin) : "••••") + '</span><button class="link" data-act="reveal">' + (revealed.has(k.id) ? "Hide" : "Reveal") + '</button><button class="link" data-act="pin">Change</button></div>' +
+      '<div class="row"><span class="label">Tries left</span><span class="pips ' + (k.retries <= 3 ? "low" : "") + '">' + pips + '</span><span style="color:var(--muted);font-size:13px">' + k.retries + '</span></div>' +
+      '<div class="log">' + log + '</div>' +
+      '<div class="foot"><button data-act="reset">Reset key</button><button class="danger" data-act="remove">Remove</button></div></section>';
+  }).join("");
+}
+document.getElementById("keys").addEventListener("click", async (e) => {
+  const card = e.target.closest(".card"); if (!card) return;
+  const id = card.dataset.id; const act = e.target.dataset.act;
+  try {
+    if (e.target.classList.contains("name")) { editing = id; await refresh(); const i = document.querySelector(".name-input"); if (i) { i.focus(); i.select(); } return; }
+    if (act === "plug") await api("plug", { id, on: !e.target.classList.contains("on") });
+    else if (act === "auto") await api("auto", { id, on: !e.target.classList.contains("on") });
+    else if (act === "reveal") { revealed.has(id) ? revealed.delete(id) : revealed.add(id); }
+    else if (act === "pin") { const p = prompt("New PIN (4 to 63 characters)"); if (p) await api("pin", { id, pin: p }); }
+    else if (act === "reset") { if (confirm("Wipe this key's credentials?")) await api("reset", { id }); }
+    else if (act === "remove") { if (confirm("Remove this key?")) await api("remove", { id }); }
+  } catch (err) { alert(err.message); }
+  refresh();
+});
+document.getElementById("keys").addEventListener("keydown", async (e) => {
+  if (!e.target.classList.contains("name-input")) return;
+  const id = e.target.closest(".card").dataset.id;
+  if (e.key === "Enter") { try { await api("rename", { id, name: e.target.value }); } catch (err) { alert(err.message); } editing = null; refresh(); }
+  if (e.key === "Escape") { editing = null; refresh(); }
+});
+document.getElementById("keys").addEventListener("focusout", (e) => { if (e.target.classList.contains("name-input")) { editing = null; refresh(); } });
+document.getElementById("add").onclick = async () => { try { await api("add"); } catch (err) { alert(err.message); } refresh(); };
+async function refresh() {
+  try {
+    const r = await fetch(base + "api/state"); const s = await r.json();
+    document.getElementById("hint").innerHTML = "Plugged-in keys are sockets in <code>" + esc(s.dir) + "</code>";
+    render(s.keys);
+  } catch (e) { /* the simulator is gone */ }
+}
+refresh(); setInterval(refresh, 400);
+</script>
+</body>
+</html>
