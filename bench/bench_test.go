@@ -203,21 +203,6 @@ func TestAddRemoveRenamePINReset(t *testing.T) {
 	}
 }
 
-func TestControlPageIsLoopbackOnly(t *testing.T) {
-	b := open(t)
-	if _, _, err := b.ServeUI("0.0.0.0:0"); err == nil {
-		t.Fatal("listened on all interfaces")
-	}
-	url, stop, err := b.ServeUI("127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stop()
-	if !strings.HasPrefix(url, "http://127.0.0.1:") || strings.Count(url, "/") < 4 {
-		t.Fatalf("url %s", url)
-	}
-}
-
 func TestControlSocketCarriesCommands(t *testing.T) {
 	b := open(t)
 	stop, err := b.ServeControl()

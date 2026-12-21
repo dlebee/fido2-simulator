@@ -48,12 +48,13 @@ examples/libfido2/demo /tmp/key.sock 1234     # with a PIN (start the key with -
 `scripts/e2e.sh` runs it against the simulator for no PIN, a right PIN, a
 wrong PIN, and an untouched key.
 
-## Several keys and a control window
+## Several keys and the control app
 
 ```sh
-go run ./cmd/fido2-simulator -dir /tmp/keys -app -presence touchid   # macOS: Touch ID confirms
-go run ./cmd/fido2-simulator -dir /tmp/keys -app -presence window     # any OS: Confirm button in the window
-go run ./cmd/fido2-simulator -dir /tmp/keys -window                   # reopen the window of a running simulator
+go run ./cmd/fido2-simulator -dir /tmp/keys -presence touchid   # macOS: keys may confirm with Touch ID
+go run ./cmd/fido2-simulator -dir /tmp/keys -presence screen    # any OS: confirm with Approve / Deny
+apps/macos/FIDO2Simulator/build.sh                              # the macOS control app (SwiftUI)
+open "apps/macos/FIDO2Simulator/build/FIDO2 Simulator.app" --args /tmp/keys
 ```
 
 `-dir` runs a bench of simulated keys (two to start: **Key A** plugged in with
@@ -63,30 +64,20 @@ connections, so a client sees the key leave, as with USB. A client that lists
 `*.sock` in the folder sees every plugged-in key. Keys keep their credentials
 in the folder between runs.
 
-`-app` opens the control window: one card per key with its name (click to
-rename), a plugged-in switch, auto-confirm, its PIN (reveal, change), tries
-left, recent requests, reset and remove, and **Add key**. The key being used
-lights up live and shows when it waits for you to confirm. Each key chooses
-how it confirms: **Touch ID** (macOS only) or **On screen**, where the pending
-request shows Approve and Deny on that key's card with what is being asked.
-The default is Touch ID on a Mac and on screen elsewhere (`-presence screen`
-starts every key on screen). The window is the
-control page in an app-style window (Chrome, Edge, Brave or Chromium in
-`--app` mode, so no tabs or address bar; the system browser if none is
-installed), served on a loopback port. Go code only, so it runs the same on
-macOS, Linux and Windows; Touch ID presence is macOS only (build tag), other
-systems use the window's buttons or auto-confirm. The same commands are on a
-local socket for scripts or another front end ([docs/CONTROL.md](docs/CONTROL.md)).
+The control app is a small utility window: one slim row per key, stacked in a
+column (status dot, name, PIN dots with a reveal eye, tries left, plugged-in
+switch, and a chevron). A request that waits for you shows inline on the row,
+"Credential request — approve to use this key", with Approve and Deny. The
+chevron opens the details: how the key confirms (**On screen**, **Touch ID** on a
+Mac, or **Auto** for headless tests), change PIN, reset, remove, and a short log.
+There is no browser page and no network listener: the app talks to the simulator
+over `<folder>/control.ctl`, an owner-only Unix socket
+([docs/CONTROL.md](docs/CONTROL.md)), so a front end for another platform needs
+only that protocol.
 
 ## TODO
 
-- Simplify confirmation: drop Touch ID presence and use Approve / Deny buttons on
-  a key's card on every OS, with a per-key auto-approve switch (`-presence ui|auto`).
-- A compact control window: a small utility window (about 420x320) with one row
-  per key (name, plugged switch, PIN dots with a reveal eye, tries, status dot),
-  a pending request inline with Approve / Deny, and the log, change PIN and reset
-  behind an expand chevron.
-- A native window (Wails) in place of the app-style browser window.
+- A cross-platform native control window (Wails or similar) in place of the macOS-only app.
 - A Linux backend: a virtual USB HID device through `/dev/uhid`, and a keyring store.
 - Excluding already-registered credentials in `makeCredential` (CTAP excludeList)
   so clients can use the standard flow.

@@ -8,10 +8,8 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"strings"
 	"syscall"
 
 	"github.com/dlebee/fido2-simulator/authenticator"
@@ -29,10 +27,6 @@ func main() {
 	pin := flag.String("pin", "", "set this PIN at start")
 	noHMAC := flag.Bool("no-hmac-secret", false, "leave the hmac-secret extension out, like a key without it")
 	dir := flag.String("dir", "", "run several keys: a folder whose <key>.sock files are the plugged-in keys, with a control page (-ui); each key has its own PIN and state")
-	ui := flag.String("ui", "", "with -dir: also serve the control page in a browser at this loopback address (e.g. 127.0.0.1:0); off by default")
-	app := flag.Bool("app", false, "with -dir: open the control window (an app-style window, no tabs) alongside the simulator")
-	window := flag.Bool("window", false, "with -dir: only open the control window of a simulator that is already running there, then exit")
-	open := flag.Bool("open", false, "with -dir: open the control page in the default browser")
 	reset := flag.Bool("reset", false, "factory reset the key at start (new root secret, no PIN)")
 	flag.Parse()
 
@@ -54,18 +48,8 @@ func main() {
 	default:
 		fatal("unknown -presence %q", *presence)
 	}
-	if *dir != "" && *window {
-		raw, err := os.ReadFile(filepath.Join(*dir, "ui.url"))
-		if err != nil {
-			fatal("no simulator with a control window is running in %s (start it with -app)", *dir)
-		}
-		if err := openWindow(strings.TrimSpace(string(raw)), filepath.Join(*dir, ".window-profile")); err != nil {
-			fatal("%v", err)
-		}
-		return
-	}
 	if *dir != "" {
-		runBench(*dir, *ui, *open, *app, p)
+		runBench(*dir, p)
 		return
 	}
 	var st authenticator.Store = &authenticator.MemStore{}
@@ -125,7 +109,7 @@ func fatal(f string, a ...any) {
 }
 
 // runBench runs several keys with a control page until interrupted.
-func runBench(dir, ui string, open, app bool, p authenticator.Presence) {
+func runBench(dir string, p authenticator.Presence) {
 	b, err := bench.Open(dir, p)
 	if err != nil {
 		fatal("%v", err)
@@ -137,31 +121,8 @@ func runBench(dir, ui string, open, app bool, p authenticator.Presence) {
 	}
 	defer stopCtl()
 	fmt.Fprintf(os.Stderr, "fido2-simulator: keys in %s (a plugged-in key is a <key>.sock file there)\n", dir)
-	fmt.Fprintf(os.Stderr, "fido2-simulator: control socket %s\n", filepath.Join(dir, bench.ControlSocket))
-	url := ""
-	if app && ui == "" {
-		ui = "127.0.0.1:0"
-	}
-	if ui != "" {
-		u, stop, err := b.ServeUI(ui)
-		if err != nil {
-			fatal("%v", err)
-		}
-		defer stop()
-		url = u
-		fmt.Fprintf(os.Stderr, "fido2-simulator: control page %s\n", url)
-		_ = os.WriteFile(filepath.Join(dir, "ui.url"), []byte(url+"\n"), 0o600)
-		defer os.Remove(filepath.Join(dir, "ui.url"))
-	}
-	if app && url != "" {
-		if err := openWindow(url, filepath.Join(dir, ".window-profile")); err != nil {
-			fmt.Fprintf(os.Stderr, "fido2-simulator: could not open the window: %v\n", err)
-		}
-	}
+	fmt.Fprintf(os.Stderr, "fido2-simulator: control socket %s (the control app talks to it)\n", filepath.Join(dir, bench.ControlSocket))
 	fmt.Fprintln(os.Stderr, "fido2-simulator: SOFTWARE keys for testing; not secure authenticators")
-	if open && url != "" {
-		_ = exec.Command("open", url).Start()
-	}
 	c := make(chan os.Signal, 1)
 	signal.Notify(c, os.Interrupt, syscall.SIGTERM)
 	<-c
