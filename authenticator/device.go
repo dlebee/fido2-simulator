@@ -31,17 +31,18 @@ var em, _ = cbor.CTAP2EncOptions().EncMode()
 
 // CTAP status bytes.
 const (
-	StatusOK             = 0x00
-	StatusInvalidCmd     = 0x01
-	StatusInvalidParam   = 0x02
-	StatusMissingParam   = 0x14
-	StatusNoCredentials  = 0x2E
-	StatusActionTimeout  = 0x2F // user presence not given
-	StatusPinInvalid     = 0x31
-	StatusPinBlocked     = 0x32
-	StatusPinAuthInvalid = 0x33
-	StatusPinNotSet      = 0x35
-	StatusPinRequired    = 0x36
+	StatusOK              = 0x00
+	StatusInvalidCmd      = 0x01
+	StatusInvalidParam    = 0x02
+	StatusMissingParam    = 0x14
+	StatusNoCredentials   = 0x2E
+	StatusOperationDenied = 0x27 // the person declined
+	StatusActionTimeout   = 0x2F // user presence not given
+	StatusPinInvalid      = 0x31
+	StatusPinBlocked      = 0x32
+	StatusPinAuthInvalid  = 0x33
+	StatusPinNotSet       = 0x35
+	StatusPinRequired     = 0x36
 )
 
 // Options configure a Device.
@@ -387,16 +388,26 @@ func (d *Device) uvOK(param, clientDataHash []byte) (uv bool, status byte) {
 
 // present asks the presence provider. The device lock is held meanwhile, so
 // commands are serialised, as on a real key.
-func (d *Device) present(kind, rp string) bool {
+func (d *Device) present(kind, rp string) (bool, byte) {
 	d.touches.Add(1)
 	d.emit("waiting", rp)
-	ok := d.opts.Presence.Confirm(Operation{Kind: kind, RP: rp})
-	if ok {
-		d.emit("confirmed", rp)
-	} else {
-		d.emit("denied", rp)
+	op := Operation{Kind: kind, RP: rp}
+	dec := TimedOut
+	if dd, ok := d.opts.Presence.(Decider); ok {
+		dec = dd.Decide(op)
+	} else if d.opts.Presence.Confirm(op) {
+		dec = Confirmed
 	}
-	return ok
+	switch dec {
+	case Confirmed:
+		d.emit("confirmed", rp)
+		return true, 0
+	case Denied:
+		d.emit("denied", rp)
+		return false, StatusOperationDenied
+	}
+	d.emit("denied", rp)
+	return false, StatusActionTimeout
 }
 
 func (d *Device) makeCredential(body []byte) (byte, []byte) {
@@ -416,8 +427,8 @@ func (d *Device) makeCredential(body []byte) (byte, []byte) {
 	if st != 0 {
 		return st, nil
 	}
-	if !d.present("makeCredential", req.RP.ID) {
-		return StatusActionTimeout, nil
+	if ok, st := d.present("makeCredential", req.RP.ID); !ok {
+		return st, nil
 	}
 	c := d.newCred(sha256.Sum256([]byte(req.RP.ID)))
 	pub := elliptic.Marshal(elliptic.P256(), c.key.X, c.key.Y)
@@ -482,8 +493,8 @@ func (d *Device) getAssertion(body []byte) (byte, []byte) {
 	flags := byte(0x01)
 	if up, ok := req.Opts["up"]; ok && !up {
 		flags = 0 // a silent check that the credential is here: no presence
-	} else if !d.present("getAssertion", req.RP) {
-		return StatusActionTimeout, nil
+	} else if ok, st := d.present("getAssertion", req.RP); !ok {
+		return st, nil
 	}
 	d.assertions.Add(1)
 	if uv {

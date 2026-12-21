@@ -280,7 +280,7 @@ func TestWindowConfirm(t *testing.T) {
 	k, _ := b.key("a")
 	for _, answer := range []bool{true, false} {
 		res := make(chan bool, 1)
-		go func() { res <- k.confirm(authenticator.Operation{Kind: "getAssertion", RP: "example.com"}) }()
+		go func() { res <- k.Confirm(authenticator.Operation{Kind: "getAssertion", RP: "example.com"}) }()
 		deadline := time.Now().Add(2 * time.Second)
 		for !b.Snapshot()[0].Asking {
 			if time.Now().After(deadline) {
@@ -336,14 +336,14 @@ func TestConfirmationModes(t *testing.T) {
 		t.Fatalf("default with Touch ID: %q", got)
 	}
 	k, _ := b2.key("a")
-	if !k.confirm(authenticator.Operation{Kind: "getAssertion", RP: "x"}) || asked != 1 {
+	if !k.Confirm(authenticator.Operation{Kind: "getAssertion", RP: "x"}) || asked != 1 {
 		t.Fatal("Touch ID mode did not use the provider")
 	}
 	if err := b2.SetMode("a", ModeScreen); err != nil {
 		t.Fatal(err)
 	}
 	res := make(chan bool, 1)
-	go func() { res <- k.confirm(authenticator.Operation{Kind: "getAssertion", RP: "x"}) }()
+	go func() { res <- k.Confirm(authenticator.Operation{Kind: "getAssertion", RP: "x"}) }()
 	deadline := time.Now().Add(2 * time.Second)
 	for !b2.Snapshot()[0].Asking && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
@@ -483,4 +483,31 @@ func TestControlSocketWorksWhileARequestWaits(t *testing.T) {
 	if r := ask(`{"action":"state"}`); r["ok"] != true {
 		t.Fatal("state after the request")
 	}
+}
+
+// Deny and no answer are different to the client: a decline is
+// CTAP2_ERR_OPERATION_DENIED, silence is the user-action timeout.
+func TestDenyIsNotATimeout(t *testing.T) {
+	dir, err := os.MkdirTemp("", "bd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	b, err := Open(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	k, _ := b.key("a")
+	res := make(chan authenticator.Decision, 1)
+	go func() { res <- k.Decide(authenticator.Operation{Kind: "getAssertion", RP: "x"}) }()
+	for i := 0; i < 200 && !b.Snapshot()[0].Asking; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	b.Approve("a", false)
+	if got := <-res; got != authenticator.Denied {
+		t.Fatalf("a decline was reported as %v", got)
+	}
+	var d authenticator.Decider = k
+	_ = d
 }

@@ -247,3 +247,25 @@ func TestFramingContinuationAndPing(t *testing.T) {
 		t.Fatalf("unknown command answered %#x", rc)
 	}
 }
+
+type decider struct{ d Decision }
+
+func (x decider) Confirm(Operation) bool    { return x.d == Confirmed }
+func (x decider) Decide(Operation) Decision { return x.d }
+
+func TestDeclineAndSilenceAreDifferentStatuses(t *testing.T) {
+	for _, tc := range []struct {
+		p    Presence
+		want byte
+	}{
+		{decider{Denied}, StatusOperationDenied},
+		{decider{TimedOut}, StatusActionTimeout},
+		{Never, StatusActionTimeout}, // a plain Presence cannot say which
+	} {
+		d, _ := New(Options{Presence: tc.p})
+		h := newHost(t, d)
+		if st, _ := makeCred(h, h.channel(), "example.com"); st != tc.want {
+			t.Fatalf("status %#x, want %#x", st, tc.want)
+		}
+	}
+}

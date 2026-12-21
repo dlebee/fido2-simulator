@@ -122,7 +122,7 @@ func (b *Bench) add(sk savedKey) (*Key, error) {
 	k := &Key{b: b, id: sk.ID, name: sk.Name, pin: sk.PIN, auto: sk.Auto, mode: b.modeOrDefault(sk.Mode), state: Unplugged, conns: map[net.Conn]bool{}}
 	dev, err := authenticator.New(authenticator.Options{
 		Store:    authenticator.FileStore{Path: filepath.Join(b.dir, "key-"+sk.ID+".json")},
-		Presence: authenticator.PresenceFunc(k.confirm),
+		Presence: k,
 		OnEvent:  k.onEvent,
 	})
 	if err != nil {
@@ -192,18 +192,27 @@ func (k *Key) onEvent(e authenticator.Event) {
 
 // confirm answers a presence request: automatically, or through the bench's
 // presence provider (Touch ID, a terminal prompt).
-func (k *Key) confirm(op authenticator.Operation) bool {
+func (k *Key) Confirm(op authenticator.Operation) bool {
+	return k.Decide(op) == authenticator.Confirmed
+}
+
+// Decide answers a presence request and says whether the person declined or
+// nobody answered.
+func (k *Key) Decide(op authenticator.Operation) authenticator.Decision {
 	k.mu.Lock()
 	auto := k.auto
 	k.mu.Unlock()
 	if auto {
-		return true
+		return authenticator.Confirmed
 	}
 	k.mu.Lock()
 	mode := k.mode
 	k.mu.Unlock()
 	if mode == ModeTouchID && k.b.presence != nil {
-		return k.b.presence.Confirm(op)
+		if k.b.presence.Confirm(op) {
+			return authenticator.Confirmed
+		}
+		return authenticator.Denied
 	}
 	// On screen: the window's Confirm and Deny buttons answer (or nobody does,
 	// and it times out as an untouched key).
@@ -218,9 +227,12 @@ func (k *Key) confirm(op authenticator.Operation) bool {
 	}()
 	select {
 	case ok := <-ch:
-		return ok
+		if ok {
+			return authenticator.Confirmed
+		}
+		return authenticator.Denied
 	case <-time.After(25 * time.Second):
-		return false
+		return authenticator.TimedOut
 	}
 }
 

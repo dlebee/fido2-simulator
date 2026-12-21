@@ -46,3 +46,18 @@ func Terminal(in io.Reader, out io.Writer) Presence {
 		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(line)), "y")
 	})
 }
+
+// Decision is what the person did about a request.
+type Decision int
+
+const (
+	Confirmed Decision = iota
+	Denied             // the person said no: CTAP2_ERR_OPERATION_DENIED
+	TimedOut           // nobody answered: CTAP2_ERR_USER_ACTION_TIMEOUT
+)
+
+// Decider is a Presence that can tell a refusal from no answer. A key whose
+// provider is only a Presence reports any "no" as a timeout.
+type Decider interface {
+	Decide(Operation) Decision
+}
