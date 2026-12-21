@@ -34,7 +34,10 @@ jobs:
         run: go vet ./... && go test -race -count=1 ./...
       - if: runner.os == 'Linux'
         run: go build -tags desktop,production,webkit2_41 -o fido2-simulator-control .
+      # The Wails CLI adds this framework itself; a plain go build needs it named.
       - if: runner.os == 'macOS'
         run: go build -tags desktop,production -o fido2-simulator-control .
+        env:
+          CGO_LDFLAGS: -framework UniformTypeIdentifiers
       - if: runner.os == 'Windows'
         run: go build -tags desktop,production -ldflags "-H windowsgui" -o fido2-simulator-control.exe .
