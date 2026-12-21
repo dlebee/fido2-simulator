@@ -353,3 +353,134 @@ func TestConfirmationModes(t *testing.T) {
 		t.Fatalf("on-screen mode used the provider (asked %d)", asked)
 	}
 }
+
+// The regression: while a request waits for an on-screen answer the key is busy
+// inside its command, and the control socket must still answer, report the
+// request as pending, and let Approve resolve it.
+func TestControlSocketWorksWhileARequestWaits(t *testing.T) {
+	dir, err := os.MkdirTemp("", "bc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	b, err := Open(dir, nil) // every key confirms on screen
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.Close()
+	stop, err := b.ServeControl()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	// A key with no PIN, so a plain makeCredential is enough to get a request.
+	k, _ := b.key("a")
+	if err := k.dev.Reset(); err != nil {
+		t.Fatal(err)
+	}
+
+	ctl, err := net.Dial("unix", filepath.Join(dir, ControlSocket))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ctl.Close()
+	ask := func(line string) map[string]any {
+		ctl.Write([]byte(line + "\n"))
+		ctl.SetReadDeadline(time.Now().Add(2 * time.Second))
+		var buf []byte
+		one := make([]byte, 1)
+		for {
+			if _, err := ctl.Read(one); err != nil {
+				t.Fatalf("the control socket stopped answering: %v", err)
+			}
+			if one[0] == '\n' {
+				break
+			}
+			buf = append(buf, one[0])
+		}
+		var out map[string]any
+		if err := json.Unmarshal(buf, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+
+	key, err := net.Dial("unix", filepath.Join(dir, "a.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer key.Close()
+	hash := sha256.Sum256([]byte("x"))
+	em, _ := cbor.CTAP2EncOptions().EncMode()
+	body, _ := em.Marshal(map[int]any{1: hash[:], 2: map[string]any{"id": "example.com"}, 3: map[string]any{"id": []byte{1}}, 4: []any{map[string]any{"type": "public-key", "alg": -7}}})
+	data := append([]byte{0x01}, body...)
+	pkt := make([]byte, 64)
+	binary.BigEndian.PutUint32(pkt, 0xffffffff)
+	pkt[4] = 0x86
+	binary.BigEndian.PutUint16(pkt[5:], 8)
+	copy(pkt[7:], []byte{1, 2, 3, 4, 5, 6, 7, 8})
+	key.Write(pkt)
+	resp := make([]byte, 64)
+	if _, err := io.ReadFull(key, resp); err != nil {
+		t.Fatal(err)
+	}
+	cid := binary.BigEndian.Uint32(resp[15:19])
+	send := func(cmd byte, d []byte) {
+		p := make([]byte, 64)
+		binary.BigEndian.PutUint32(p, cid)
+		p[4] = 0x80 | cmd
+		binary.BigEndian.PutUint16(p[5:], uint16(len(d)))
+		n := copy(p[7:], d)
+		key.Write(p)
+		for seq := byte(0); n < len(d); seq++ {
+			c := make([]byte, 64)
+			binary.BigEndian.PutUint32(c, cid)
+			c[4] = seq
+			n += copy(c[5:], d[n:])
+			key.Write(c)
+		}
+	}
+	send(0x10, data)
+
+	// The request waits; the control socket still answers and says so.
+	deadline := time.Now().Add(3 * time.Second)
+	var asking bool
+	for time.Now().Before(deadline) {
+		r := ask(`{"action":"state"}`)
+		for _, k := range r["keys"].([]any) {
+			if m := k.(map[string]any); m["id"] == "a" && m["asking"] == true {
+				asking = true
+				if m["state"] != Waiting {
+					t.Fatalf("state %v while waiting", m["state"])
+				}
+			}
+		}
+		if asking {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !asking {
+		t.Fatal("the pending request never showed on the control socket")
+	}
+	if r := ask(`{"action":"approve","id":"a","on":true}`); r["ok"] != true {
+		t.Fatalf("approve: %v", r)
+	}
+	// The key answers the client.
+	key.SetReadDeadline(time.Now().Add(3 * time.Second))
+	for {
+		p := make([]byte, 64)
+		if _, err := io.ReadFull(key, p); err != nil {
+			t.Fatalf("the approved request got no answer: %v", err)
+		}
+		if p[4]&0x80 != 0 && p[4]&0x7f == 0x10 {
+			if p[7] != 0 {
+				t.Fatalf("status %#x after approving", p[7])
+			}
+			break
+		}
+	}
+	if r := ask(`{"action":"state"}`); r["ok"] != true {
+		t.Fatal("state after the request")
+	}
+}

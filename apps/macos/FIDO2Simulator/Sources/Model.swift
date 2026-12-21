@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import AppKit
 
 /// Bench polls the simulator and applies the person's commands.
 @MainActor
@@ -41,8 +42,14 @@ final class Bench: ObservableObject {
             Task { @MainActor in
                 switch result {
                 case .success(let st):
+                    let was = Set(self.keys.filter { $0.asking }.map { $0.id })
                     self.keys = st.keys ?? []
                     self.problem = nil
+                    // A request that needs an answer brings the window to the front.
+                    if self.keys.contains(where: { $0.asking && !was.contains($0.id) }) {
+                        NSApp.activate(ignoringOtherApps: true)
+                        NSApp.windows.first?.makeKeyAndOrderFront(nil)
+                    }
                 case .failure(let e):
                     if (cmd["action"] as? String) == "state" {
                         self.problem = e.localizedDescription

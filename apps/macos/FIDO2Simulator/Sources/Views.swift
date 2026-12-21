@@ -83,6 +83,7 @@ struct KeyRow: View {
         .background(RoundedRectangle(cornerRadius: 10).fill(Theme.panel))
         .overlay(RoundedRectangle(cornerRadius: 10).stroke(active ? (key.state == "waiting for confirm" ? Theme.warn : Theme.accent) : Theme.line, lineWidth: active ? 1.5 : 1))
         .opacity(key.plugged ? 1 : 0.7)
+        .onChange(of: key.asking) { asking in if asking { open = true } }
         .alert("Change PIN", isPresented: $changingPIN) {
             TextField("New PIN (4 to 63 characters)", text: $newPIN)
             Button("Change") { bench.setPIN(key, newPIN) }
@@ -147,7 +148,10 @@ struct RootView: View {
                 }.padding(.vertical, 6).onAppear { dirDraft = bench.dir }
             } else {
                 ForEach(bench.keys) { k in KeyRow(key: k, bench: bench) }
-                if let p = bench.problem { Text(p).font(.system(size: 11)).foregroundStyle(Theme.bad) }
+                if bench.problem != nil {
+                    Text("Disconnected from the simulator, reconnecting…").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.bad)
+                        .frame(maxWidth: .infinity).padding(.vertical, 4).background(RoundedRectangle(cornerRadius: 7).fill(Theme.warnSoft))
+                }
             }
             HStack {
                 Button { bench.addKey() } label: { Label("Add key", systemImage: "plus").font(.system(size: 11.5)) }

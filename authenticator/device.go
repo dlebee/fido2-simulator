@@ -86,6 +86,11 @@ type Device struct {
 
 	nextCID atomic.Uint32
 
+	// retries mirrors the PIN tries left for readers that must never wait for
+	// a command in progress (a control surface polling while a request waits
+	// for the person).
+	retries atomic.Int32
+
 	// Counters, for tests.
 	touches, assertions atomic.Int64
 }
@@ -109,6 +114,7 @@ func New(o Options) (*Device, error) {
 		}
 	}
 	d := &Device{opts: o, st: st}
+	d.retries.Store(int32(st.Retries))
 	d.kaKey, _ = ecdh.P256().GenerateKey(rand.Reader)
 	d.nextCID.Store(0xC0DE0000)
 	return d, nil
@@ -126,11 +132,12 @@ func (d *Device) SetPIN(pin string) error {
 	h := sha256.Sum256([]byte(pin))
 	d.st.PINHash = h[:16]
 	d.st.Retries = 8
+	d.retries.Store(8)
 	return d.opts.Store.Save(d.st)
 }
 
 // Retries is how many PIN tries are left.
-func (d *Device) Retries() int { d.mu.Lock(); defer d.mu.Unlock(); return d.st.Retries }
+func (d *Device) Retries() int { return int(d.retries.Load()) }
 
 // Reset is a factory reset: new root secret, no PIN. Every credential
 // issued before stops working.
@@ -139,6 +146,7 @@ func (d *Device) Reset() error {
 	defer d.mu.Unlock()
 	aaguid := d.st.AAGUID
 	d.st = newState()
+	d.retries.Store(8)
 	d.st.AAGUID = aaguid
 	d.pinToken = nil
 	return d.opts.Store.Save(d.st)
@@ -283,7 +291,10 @@ func (s *shared) decrypt(c []byte) ([]byte, bool) {
 	return out, true
 }
 
-func (d *Device) save() { _ = d.opts.Store.Save(d.st) }
+func (d *Device) save() {
+	d.retries.Store(int32(d.st.Retries))
+	_ = d.opts.Store.Save(d.st)
+}
 
 func (d *Device) clientPin(body []byte) (byte, []byte) {
 	var req struct {
