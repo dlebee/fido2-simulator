@@ -147,7 +147,9 @@ struct RootView: View {
                     }
                 }.padding(.vertical, 6).onAppear { dirDraft = bench.dir }
             } else {
-                ForEach(bench.keys) { k in KeyRow(key: k, bench: bench) }
+                // While disconnected the rows are stale: show them dimmed and inert
+                // rather than as if they were the simulator's real state.
+                ForEach(bench.keys) { k in KeyRow(key: k, bench: bench).disabled(bench.problem != nil).opacity(bench.problem != nil ? 0.45 : 1) }
                 if bench.problem != nil {
                     Text("Disconnected from the simulator, reconnecting…").font(.system(size: 11.5, weight: .medium)).foregroundStyle(Theme.bad)
                         .frame(maxWidth: .infinity).padding(.vertical, 4).background(RoundedRectangle(cornerRadius: 7).fill(Theme.warnSoft))
