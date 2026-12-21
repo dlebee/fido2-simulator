@@ -2,7 +2,7 @@
 
 A running bench (`fido2-simulator -dir <folder>`) listens on `<folder>/control.ctl`,
 a Unix socket readable and writable by its owner only. A control surface (the
-macOS app, a script, a future Linux UI) talks to it with one JSON object per
+control window in `apps/desktop`, a script) talks to it with one JSON object per
 line and gets one JSON object per line back.
 
 Request:

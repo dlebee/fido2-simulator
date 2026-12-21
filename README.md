@@ -53,8 +53,9 @@ wrong PIN, and an untouched key.
 ```sh
 go run ./cmd/fido2-simulator -dir /tmp/keys -presence touchid   # macOS: keys may confirm with Touch ID
 go run ./cmd/fido2-simulator -dir /tmp/keys -presence screen    # any OS: confirm with Approve / Deny
-apps/macos/FIDO2Simulator/build.sh                              # the macOS control app (SwiftUI)
-open "apps/macos/FIDO2Simulator/build/FIDO2 Simulator.app" --args /tmp/keys
+apps/desktop/build.sh                                           # the control window (Wails; macOS, Linux, Windows)
+open "apps/desktop/build/bin/FIDO2 Simulator.app" --args /tmp/keys   # macOS
+apps/desktop/build/bin/fido2-simulator-control /tmp/keys        # Linux; fido2-simulator-control.exe on Windows
 ```
 
 `-dir` runs a bench of simulated keys (two to start: **Key A** plugged in with
@@ -64,16 +65,23 @@ connections, so a client sees the key leave, as with USB. A client that lists
 `*.sock` in the folder sees every plugged-in key. Keys keep their credentials
 in the folder between runs.
 
-The control app is a small utility window: one slim row per key, stacked in a
+The control window is a small utility window: one slim row per key, stacked in a
 column (status dot, name, PIN dots with a reveal eye, tries left, plugged-in
 switch, and a chevron). A request that waits for you shows inline on the row,
 "Credential request — approve to use this key", with Approve and Deny. The
 chevron opens the details: how the key confirms (**On screen**, **Touch ID** on a
-Mac, or **Auto** for headless tests), change PIN, reset, remove, and a short log.
-There is no browser page and no network listener: the app talks to the simulator
+Mac, or **Auto** for headless tests), the PIN token lifetime, change PIN, reset,
+remove, and a short log. It is a [Wails](https://wails.io) app, so the same window
+runs on macOS, Linux and Windows; Touch ID is offered only where the simulator has
+it (macOS). There is no browser page and no network listener: the app talks to the simulator
 over `<folder>/control.ctl`, an owner-only Unix socket
 ([docs/CONTROL.md](docs/CONTROL.md)), so a front end for another platform needs
 only that protocol.
+
+Building the window needs Go and the Wails CLI
+(`go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.4`); on Linux also
+`libgtk-3-dev` and `libwebkit2gtk-4.1-dev`. `build.sh -platform windows/amd64`
+cross-builds the Windows `.exe` from a Mac or Linux machine.
 
 PIN/UV auth tokens: the simulator speaks CTAP 2.1's
 `getPinUvAuthTokenUsingPinWithPermissions` (and the 2.0 `getPinToken`). A key's
@@ -83,7 +91,6 @@ setting on its card; after it ends, or after an unplug or a reset, the key answe
 
 ## TODO
 
-- A cross-platform native control window (Wails or similar) in place of the macOS-only app.
 - A Linux backend: a virtual USB HID device through `/dev/uhid`, and a keyring store.
 - Hold a PIN/UV auth token in a client (needs a libfido2 patch or its own CTAP client); the simulator side is done: `getPinUvAuthTokenUsingPinWithPermissions`, a per-key lifetime, invalidation on unplug.
 - Excluding already-registered credentials in `makeCredential` (CTAP excludeList)
@@ -106,6 +113,8 @@ presence/touchid macOS Touch ID presence (cgo, LocalAuthentication)
 cmd/fido2-simulator   the CLI
 examples/libfido2     a libfido2 client over the socket
 docs/PROTOCOL.md      the socket protocol
+docs/CONTROL.md       the control socket
+apps/desktop/         the control window (Wails, its own Go module)
 ```
 
 The `Store` and `Presence` interfaces are the extension points. A key store

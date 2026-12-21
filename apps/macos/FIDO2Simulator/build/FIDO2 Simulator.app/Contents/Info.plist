@@ -4,7 +4,6 @@
 <key>CFBundleName</key><string>FIDO2 Simulator</string>
 <key>CFBundleDisplayName</key><string>FIDO2 Simulator</string>
 <key>CFBundleIdentifier</key><string>io.github.dlebee.fido2-simulator</string>
-<key>CFBundleIconFile</key><string>AppIcon</string>
 <key>CFBundleExecutable</key><string>FIDO2Simulator</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>0.1.0</string>
