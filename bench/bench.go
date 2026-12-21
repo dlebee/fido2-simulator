@@ -433,7 +433,7 @@ func (b *Bench) Snapshot() []KeyInfo {
 	for _, k := range keys {
 		retries := k.dev.Retries()
 		k.mu.Lock()
-		info := KeyInfo{ID: k.id, Name: k.name, State: k.state, What: k.what, Plugged: k.plugged, Auto: k.auto, PIN: k.pin, Retries: retries, Socket: k.sock(), Log: append([]LogLine(nil), k.log...)}
+		info := KeyInfo{ID: k.id, Name: k.name, State: k.state, What: k.what, Plugged: k.plugged, Auto: k.auto, PIN: k.pin, Retries: retries, Socket: k.sock(), Log: append([]LogLine{}, k.log...)}
 		k.mu.Unlock()
 		out = append(out, info)
 	}

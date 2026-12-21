@@ -90,7 +90,8 @@ function render(keys) {
   root.innerHTML = keys.map((k) => {
     const cls = stateClass[k.state] || "";
     const pips = Array.from({ length: 8 }, (_, i) => '<span class="pip' + (i < k.retries ? "" : " off") + '"></span>').join("");
-    const log = k.log.length ? k.log.slice().reverse().slice(0, 8).map((l) => "<div><b>" + new Date(l.time).toLocaleTimeString() + "</b> " + esc(l.text) + "</div>").join("") : '<div class="empty">Nothing yet.</div>';
+    const kl = k.log || [];
+    const log = kl.length ? kl.slice().reverse().slice(0, 8).map((l) => "<div><b>" + new Date(l.time).toLocaleTimeString() + "</b> " + esc(l.text) + "</div>").join("") : '<div class="empty">Nothing yet.</div>';
     return '<section class="card ' + cls + '" data-id="' + k.id + '">' +
       '<div class="top"><div class="key-icon">' + KEY + '</div>' +
       (editing === k.id ? '<input class="name-input" value="' + esc(k.name) + '" maxlength="40">' : '<span class="name" title="Click to rename">' + esc(k.name) + '</span>') +
