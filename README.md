@@ -82,6 +82,10 @@ local socket for scripts or another front end ([docs/CONTROL.md](docs/CONTROL.md
 
 - Simplify confirmation: drop Touch ID presence and use Approve / Deny buttons on
   a key's card on every OS, with a per-key auto-approve switch (`-presence ui|auto`).
+- A compact control window: a small utility window (about 420x320) with one row
+  per key (name, plugged switch, PIN dots with a reveal eye, tries, status dot),
+  a pending request inline with Approve / Deny, and the log, change PIN and reset
+  behind an expand chevron.
 - A native window (Wails) in place of the app-style browser window.
 - A Linux backend: a virtual USB HID device through `/dev/uhid`, and a keyring store.
 - Excluding already-registered credentials in `makeCredential` (CTAP excludeList)
