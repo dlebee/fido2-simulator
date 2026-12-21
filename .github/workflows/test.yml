@@ -13,3 +13,28 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test -race -count=1 ./...
+  # The control window (Wails): tests on macOS and Linux, a build on all three.
+  desktop:
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: apps/desktop/go.mod
+          cache-dependency-path: apps/desktop/go.sum
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+      - if: runner.os != 'Windows'
+        run: go vet ./... && go test -race -count=1 ./...
+      - if: runner.os == 'Linux'
+        run: go build -tags desktop,production,webkit2_41 -o fido2-simulator-control .
+      - if: runner.os == 'macOS'
+        run: go build -tags desktop,production -o fido2-simulator-control .
+      - if: runner.os == 'Windows'
+        run: go build -tags desktop,production -ldflags "-H windowsgui" -o fido2-simulator-control.exe .

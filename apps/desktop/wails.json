@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "FIDO2 Simulator",
+  "outputfilename": "fido2-simulator-control",
+  "frontend:dir": "frontend",
+  "frontend:install": "",
+  "frontend:build": "",
+  "wailsjsdir": "",
+  "author": {
+    "name": "fido2-simulator"
+  },
+  "info": {
+    "companyName": "fido2-simulator",
+    "productName": "FIDO2 Simulator",
+    "productVersion": "0.2.0",
+    "copyright": "MIT License",
+    "comments": "Control window for fido2-simulator, software security keys for testing"
+  }
+}

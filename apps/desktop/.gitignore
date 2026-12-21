@@ -1,0 +1,3 @@
+/build/
+# Wails writes its JS runtime here on every build; the page uses window.runtime directly.
+/frontend/wailsjs/

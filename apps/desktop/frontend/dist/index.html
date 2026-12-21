@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FIDO2 Simulator</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main id="root">
+  <section id="setup" hidden>
+    <p id="setup-problem"></p>
+    <code id="setup-cmd"></code>
+    <form id="setup-form">
+      <input id="setup-dir" type="text" placeholder="Folder" spellcheck="false" autocomplete="off">
+      <button type="submit">Use</button>
+    </form>
+  </section>
+  <section id="keys"></section>
+  <p id="disconnected" hidden>Disconnected from the simulator, reconnecting…</p>
+  <p id="notice" hidden></p>
+  <footer>
+    <button id="add" class="plain accent" type="button"><span class="ic plus"></span>Add key</button>
+    <span class="muted small">software keys for testing</span>
+  </footer>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
