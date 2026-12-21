@@ -78,6 +78,15 @@ macOS, Linux and Windows; Touch ID presence is macOS only (build tag), other
 systems use the window's buttons or auto-confirm. The same commands are on a
 local socket for scripts or another front end ([docs/CONTROL.md](docs/CONTROL.md)).
 
+## TODO
+
+- Simplify confirmation: drop Touch ID presence and use Approve / Deny buttons on
+  a key's card on every OS, with a per-key auto-approve switch (`-presence ui|auto`).
+- A native window (Wails) in place of the app-style browser window.
+- A Linux backend: a virtual USB HID device through `/dev/uhid`, and a keyring store.
+- Excluding already-registered credentials in `makeCredential` (CTAP excludeList)
+  so clients can use the standard flow.
+
 ## Using it from your project
 
 Go: import `github.com/dlebee/fido2-simulator/authenticator` and run a
