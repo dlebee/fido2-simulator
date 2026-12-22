@@ -1,0 +1,69 @@
+# Checks for known Go vulnerabilities with govulncheck. Run by hand:
+#   gh workflow run vulncheck.yml
+#
+# A job fails when our code can reach a known vulnerability (standard library
+# or dependency), or when a package does not load. Vulnerabilities that are
+# only in the dependency tree are printed and do not fail the job.
+#
+# Each module is scanned on the systems it is built for, with the same build
+# tags and cgo as the real build. Test code is not scanned.
+#
+# govulncheck reads Go only. The system web view the control window uses
+# (WebKit, WebKitGTK, WebView2) and other C libraries are not checked.
+name: vulncheck
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    name: ${{ matrix.name }} (${{ matrix.os }})
+    strategy:
+      # Findings in one module do not stop the others.
+      fail-fast: false
+      matrix:
+        include:
+          - {name: simulator, dir: ., os: macos-latest}
+          - {name: simulator, dir: ., os: ubuntu-latest}
+          - {name: control window, dir: apps/desktop, os: macos-latest, tags: "desktop,production"}
+          - {name: control window, dir: apps/desktop, os: ubuntu-latest, tags: "desktop,production,webkit2_41"}
+          - {name: control window, dir: apps/desktop, os: windows-latest, tags: "desktop,production"}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with: {go-version-file: "${{ matrix.dir }}/go.mod", cache: false}
+      - name: Install the web view headers
+        if: runner.os == 'Linux' && matrix.dir == 'apps/desktop'
+        run: sudo apt-get update && sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Scan
+        working-directory: ${{ matrix.dir }}
+        env:
+          NAME: ${{ matrix.name }}
+          TAGS: ${{ matrix.tags }}
+        run: |
+          code=0
+          govulncheck -show verbose -tags "$TAGS" ./... > "$RUNNER_TEMP/report.txt" 2>&1 || code=$?
+          cat "$RUNNER_TEMP/report.txt"
+          case $code in
+            0) result="No reachable vulnerabilities" ;;
+            3) result="Reachable vulnerabilities found" ;;
+            *) result="The scan did not finish (exit $code)" ;;
+          esac
+          {
+            echo "## $NAME, $(go env GOOS)/$(go env GOARCH), $(go env GOVERSION)"
+            echo "**$result**"
+            echo '```'
+            cat "$RUNNER_TEMP/report.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
